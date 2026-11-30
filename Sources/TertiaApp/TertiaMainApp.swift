@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if standaloneWindow?.isVisible == true { model.syncFromDisk() }
         if standaloneWindow == nil {
             let win = NSWindow(contentViewController: NSHostingController(rootView: MenuBarScheduleView(model: model, onQuit: nil)))
-            win.title = "Tertia Timetable"; win.setContentSize(NSSize(width: 392, height: 560))
+            win.title = "Tertia Timetable"; win.setContentSize(NSSize(width: MenuBarScheduleView.popoverWidth, height: MenuBarScheduleView.popoverHeight))
             win.styleMask = [.titled, .closable]; win.isReleasedWhenClosed = false; win.center()
             standaloneWindow = win
         }

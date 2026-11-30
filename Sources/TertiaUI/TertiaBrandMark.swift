@@ -54,15 +54,23 @@ public struct TertiaBrandMark: View {
 public struct TertiaWordmarkView: View {
     public let palette: TertiaPalette
     public let compact: Bool
+    public let expanded: Bool
 
-    public init(palette: TertiaPalette, compact: Bool = false) { self.palette = palette; self.compact = compact }
+    public init(palette: TertiaPalette, compact: Bool = false, expanded: Bool = false) {
+        self.palette = palette; self.compact = compact; self.expanded = expanded
+    }
 
     public var body: some View {
-        HStack(spacing: compact ? 6 : 8) {
-            TertiaBrandMark(size: compact ? 15 : 18, color: palette.ink)
-            Text("TERTIA").font(.system(size: compact ? 12.5 : 15, weight: .regular, design: .serif)).tracking(0.5).foregroundStyle(palette.ink)
-            Rectangle().fill(palette.border).frame(width: 1, height: compact ? 10 : 12)
-            Text("LONDON").font(.system(size: compact ? 8.5 : 9.5, weight: .medium, design: .monospaced)).tracking(2.0).foregroundStyle(palette.muted)
+        let spacing: CGFloat = compact ? 6 : (expanded ? 9 : 8)
+        let markSize: CGFloat = compact ? 15 : (expanded ? 20 : 18)
+        let titleSize: CGFloat = compact ? 12.5 : (expanded ? 17 : 15)
+        let ruleHeight: CGFloat = compact ? 10 : (expanded ? 14 : 12)
+        let citySize: CGFloat = compact ? 8.5 : (expanded ? 10.5 : 9.5)
+        HStack(spacing: spacing) {
+            TertiaBrandMark(size: markSize, color: palette.ink)
+            Text("TERTIA").font(.system(size: titleSize, weight: .regular, design: .serif)).tracking(0.5).foregroundStyle(palette.ink)
+            Rectangle().fill(palette.border).frame(width: 1, height: ruleHeight)
+            Text("LONDON").font(.system(size: citySize, weight: .medium, design: .monospaced)).tracking(2.0).foregroundStyle(palette.muted)
         }
     }
 }

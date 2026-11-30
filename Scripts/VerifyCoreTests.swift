@@ -690,22 +690,22 @@ func menuChrome(_ rep: NSBitmapImageRep) -> MenuChrome {
         guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return 0 }
         return 255 * (0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent)
     }
-    guard rep.pixelsWide == 784, rep.pixelsHigh == 1120 else { return MenuChrome(iconButtons: 0, quitGlyph: false, eighthPill: false) }
-    let canvas = lum(8, 150), headerRow = 46
+    guard rep.pixelsWide == 872, rep.pixelsHigh == 1240 else { return MenuChrome(iconButtons: 0, quitGlyph: false, eighthPill: false) }
+    let canvas = lum(8, 150), headerRow = 50
     var runs: [ClosedRange<Int>] = [], start: Int?
-    for x in 400..<782 {
+    for x in 460..<870 {
         let drawn = abs(lum(x, headerRow) - canvas) > 4
         if drawn, start == nil { start = x }
         if !drawn, let s = start { runs.append(s...(x - 1)); start = nil }
     }
-    if let s = start { runs.append(s...781) }
-    let icons = runs.filter { (46...58).contains($0.count) }
+    if let s = start { runs.append(s...869) }
+    let icons = runs.filter { (50...62).contains($0.count) }
     var quitGlyph = false
-    if let quit = icons.last, quit.upperBound >= 750 {
+    if let quit = icons.last, quit.upperBound >= 838 {
         let fill = lum(quit.lowerBound + 3, headerRow)
-        quitGlyph = (quit.lowerBound + 14...quit.upperBound - 14).contains { x in (30...62).contains { y in abs(lum(x, y) - fill) > 40 } }
+        quitGlyph = (quit.lowerBound + 14...quit.upperBound - 14).contains { x in (34...66).contains { y in abs(lum(x, y) - fill) > 40 } }
     }
-    let pillPixels = (732...752).flatMap { x in stride(from: 190, through: 250, by: 4).map { y in abs(lum(x, y) - canvas) > 4 } }
+    let pillPixels = (818...838).flatMap { x in stride(from: 214, through: 286, by: 4).map { y in abs(lum(x, y) - canvas) > 4 } }
     return MenuChrome(iconButtons: icons.count, quitGlyph: quitGlyph, eighthPill: pillPixels.filter { $0 }.count * 10 >= pillPixels.count * 8)
 }
 
@@ -1740,7 +1740,7 @@ struct VerifyCoreTests {
     try assertTrue(previews.status == 0 && !previews.timedOut, "offline render-previews exits 0")
     ctx.renderedPreviews = (previewOut, previews.stdout)
     let pngSizes: [String: (Int, Int)] = [
-        "menubar-booking-dark.png": (784, 1120), "menubar-dark.png": (784, 1120), "menubar-club-open-dark.png": (784, 1120), "menubar-light.png": (784, 1120),
+        "menubar-booking-dark.png": (872, 1240), "menubar-dark.png": (872, 1240), "menubar-club-open-dark.png": (872, 1240), "menubar-light.png": (872, 1240),
         "widget-small-dark.png": (340, 340), "widget-medium-dark.png": (728, 340), "widget-medium-light.png": (728, 340), "widget-large-dark.png": (728, 764),
     ]
     try assertEqual(Set(try fm.contentsOfDirectory(atPath: previewOut.path).filter { $0.hasSuffix(".png") }), Set(pngSizes.keys), "offline render-previews writes the 8 named PNGs")

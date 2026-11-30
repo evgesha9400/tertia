@@ -984,31 +984,31 @@ public struct MenuBarScheduleView: View {
                     frozen: staticPreview,
                     onSelect: { club in withAnimation(.easeOut(duration: 0.12)) { model.selectClub(club) } }
                 )
-                .padding(.top, model.isAccountOpen ? 186 : 88)
+                .padding(.top, model.isAccountOpen ? 204 : 97)
                 .padding(.trailing, 14)
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
             }
         }
-        .frame(width: 392, height: 560)
+        .frame(width: Self.popoverWidth, height: Self.popoverHeight)
         .tertiaSurface(fill: palette.canvas, border: staticPreview ? palette.border : .clear, radius: staticPreview ? TertiaMetrics.containerRadius : 0)
         .environment(\.colorScheme, activeScheme)
     }
 
     private func headerBar(palette: TertiaPalette, activeScheme: ColorScheme) -> some View {
         HStack {
-            TertiaWordmarkView(palette: palette, compact: false)
+            TertiaWordmarkView(palette: palette, compact: false, expanded: true)
                 .fixedSize(horizontal: true, vertical: false)
             Spacer()
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) { model.isAccountOpen.toggle(); model.isRemindersOpen = false; model.isClubMenuOpen = false }
                 } label: {
                     HStack(spacing: 5) {
-                        if model.memberSession != nil { Circle().fill(palette.openStatus).frame(width: 6, height: 6) }
-                        Text(model.memberSession?.firstName ?? "Sign in").font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+                        if model.memberSession != nil { Circle().fill(palette.openStatus).frame(width: 7, height: 7) }
+                        Text(model.memberSession?.firstName ?? "Sign in").font(.system(size: 12, weight: .medium)).lineLimit(1)
                     }
                     .foregroundStyle(model.isAccountOpen || model.memberSession != nil ? palette.ink : palette.muted)
-                    .padding(.horizontal, 8).frame(height: 26)
+                    .padding(.horizontal, 10).frame(height: 28)
                     .tertiaSurface(fill: palette.pillSurface, border: model.isAccountOpen ? palette.border : .clear, radius: 7)
                 }
                 .buttonStyle(.plain).help("Member account").layoutPriority(1)
@@ -1022,12 +1022,12 @@ public struct MenuBarScheduleView: View {
                 if let onQuit { iconButton("power", help: "Quit Tertia", palette: palette, action: onQuit) }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, 14).padding(.vertical, 11)
     }
 
     private func iconButton(_ icon: String, help: String, palette: TertiaPalette, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 11.5, weight: .medium)).frame(width: 26, height: 26)
+            Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.pillSurface))
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
@@ -1036,68 +1036,68 @@ public struct MenuBarScheduleView: View {
 
     @ViewBuilder
     private func accountSection(palette: TertiaPalette) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             if let session = model.memberSession {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(session.name).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.ink)
-                        Text(session.email).font(.system(size: 10.5)).foregroundStyle(palette.muted)
+                        Text(session.name).font(.system(size: 13.5, weight: .medium)).foregroundStyle(palette.ink)
+                        Text(session.email).font(.system(size: 12)).foregroundStyle(palette.muted)
                     }
                     Spacer()
                     Button("Sign out") { model.signOut() }
                         .disabled(model.isAuthBusy || model.busyClassId != nil)
-                        .buttonStyle(.plain).font(.system(size: 10.5, weight: .medium)).foregroundStyle(palette.ink)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.ink)
+                        .padding(.horizontal, 11).padding(.vertical, 6)
                         .tertiaSurface(fill: palette.card, border: palette.border, radius: TertiaMetrics.pillRadius)
                 }
             } else {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     TextField("Third Space email", text: $model.emailInput)
-                        .textFieldStyle(.plain).focusEffectDisabled().font(.system(size: 11.5)).foregroundStyle(palette.ink)
-                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .textFieldStyle(.plain).focusEffectDisabled().font(.system(size: 13)).foregroundStyle(palette.ink)
+                        .padding(.horizontal, 9).padding(.vertical, 7)
                         .tertiaSurface(fill: palette.card, border: palette.border, radius: TertiaMetrics.pillRadius)
 
                     SecureField("Password", text: $model.passwordInput)
-                        .textFieldStyle(.plain).focusEffectDisabled().font(.system(size: 11.5)).foregroundStyle(palette.ink)
+                        .textFieldStyle(.plain).focusEffectDisabled().font(.system(size: 13)).foregroundStyle(palette.ink)
                         .onSubmit { Task { await model.signIn() } }
-                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .padding(.horizontal, 9).padding(.vertical, 7)
                         .tertiaSurface(fill: palette.card, border: palette.border, radius: TertiaMetrics.pillRadius)
                 }
                 HStack {
-                    Text(model.usesKeychain ? "Keychain only · Syncs on login, refresh & book" : "Local 0600 file · Syncs on login, refresh & book").font(.system(size: 9.5)).foregroundStyle(palette.faint)
+                    Text(model.usesKeychain ? "Keychain only · Syncs on login, refresh & book" : "Local 0600 file · Syncs on login, refresh & book").font(.system(size: 11)).foregroundStyle(palette.faint)
                     Spacer()
                     Button { Task { await model.signIn() } } label: {
                         Text(model.isAuthBusy ? "Signing in..." : "Sign In")
-                            .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(palette.pillSelectedText)
-                            .padding(.horizontal, 11).padding(.vertical, 5)
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.pillSelectedText)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.pillSelected))
                     }
                     .buttonStyle(.plain).disabled(model.isAuthBusy || model.busyClassId != nil)
                 }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 9).background(palette.pillSurface)
+        .padding(.horizontal, 14).padding(.vertical, 10).background(palette.pillSurface)
     }
 
     private func bannerBar(text: String, palette: TertiaPalette) -> some View {
         let accent = model.bannerIsError || model.confirmLateCancelId.map(model.isConfirmingLateCancel) == true ? palette.warningStatus : palette.openStatus
-        return HStack(alignment: .top, spacing: 6) {
-            Circle().fill(accent).frame(width: 6, height: 6).padding(.top, 4)
-            Text(text).font(.system(size: 10.5)).foregroundStyle(palette.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        return HStack(alignment: .top, spacing: 7) {
+            Circle().fill(accent).frame(width: 7, height: 7).padding(.top, 5)
+            Text(text).font(.system(size: 12)).foregroundStyle(palette.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Button { model.dismissBanner() } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(palette.faint).padding(.top, 2)
+                Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(palette.faint).padding(.top, 2)
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14).padding(.vertical, 6).background(accent.opacity(0.08))
+        .padding(.horizontal, 14).padding(.vertical, 7).background(accent.opacity(0.08))
     }
 
     private func controlsSection(palette: TertiaPalette, now: Date) -> some View {
         let reminderCount = model.upcomingReminders(now: now).count
-        return VStack(alignment: .leading, spacing: 9) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Timetable").font(.system(size: 17, weight: .regular, design: .serif)).foregroundStyle(palette.ink)
+                Text("Timetable").font(.system(size: 19.5, weight: .regular, design: .serif)).foregroundStyle(palette.ink)
                 Spacer()
                 HStack(spacing: 6) {
                     Button {
@@ -1105,13 +1105,13 @@ public struct MenuBarScheduleView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: reminderCount > 0 || model.isRemindersOpen ? "bell.fill" : "bell")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 12, weight: .medium))
                             if reminderCount > 0 {
-                                Text("\(reminderCount)").font(.system(size: 10, weight: .semibold, design: .monospaced)).monospacedDigit()
+                                Text("\(reminderCount)").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).monospacedDigit()
                             }
                         }
                         .foregroundStyle(model.isRemindersOpen ? palette.ink : (reminderCount > 0 ? palette.warningStatus : palette.muted))
-                        .padding(.horizontal, reminderCount > 0 ? 8 : 7).padding(.vertical, 5)
+                        .padding(.horizontal, reminderCount > 0 ? 9 : 8).padding(.vertical, 6)
                         .tertiaSurface(
                             fill: reminderCount > 0 ? palette.warningStatus.opacity(0.12) : palette.pillSurface,
                             border: model.isRemindersOpen ? palette.ink.opacity(0.35) : (reminderCount > 0 ? palette.warningStatus.opacity(0.4) : palette.border),
@@ -1125,11 +1125,11 @@ public struct MenuBarScheduleView: View {
                         withAnimation(.easeOut(duration: 0.14)) { model.isAccountOpen = false; model.isRemindersOpen = false; model.isClubMenuOpen.toggle() }
                     } label: {
                         HStack(spacing: 6) {
-                            Text(model.preferences.clubName).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                            Text(model.preferences.clubName).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
                                 .rotationEffect(.degrees(model.isClubMenuOpen ? 180 : 0)).foregroundStyle(palette.muted)
                         }
-                        .foregroundStyle(palette.ink).padding(.horizontal, 10).padding(.vertical, 5)
+                        .foregroundStyle(palette.ink).padding(.horizontal, 11).padding(.vertical, 6)
                         .tertiaSurface(fill: palette.pillSurface, border: model.isClubMenuOpen ? palette.ink.opacity(0.35) : palette.border, radius: TertiaMetrics.pillRadius)
                         .contentShape(RoundedRectangle(cornerRadius: TertiaMetrics.pillRadius, style: .continuous))
                     }
@@ -1150,14 +1150,14 @@ public struct MenuBarScheduleView: View {
                     }
                 }
             }
-            .frame(height: 42)
+            .frame(height: 48)
 
             HStack(spacing: 6) {
                 HStack(spacing: 3) {
                     ForEach(SchedulePeriod.allCases, id: \.self) { period in
                         let active = model.preferences.period == period
                         Button { model.selectPeriod(period) } label: {
-                            Text(period.shortLabel).font(.system(size: 10.5, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 4)
+                            Text(period.shortLabel).font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).padding(.vertical, 5)
                                 .foregroundStyle(active ? palette.pillSelectedText : palette.muted)
                                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? palette.pillSelected : .clear))
                         }.buttonStyle(.plain)
@@ -1165,35 +1165,37 @@ public struct MenuBarScheduleView: View {
                 }
                 .padding(3).background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.pillSurface))
 
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundStyle(palette.faint)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11.5)).foregroundStyle(palette.faint)
                     if staticPreview { // a frozen field: the same text and font, without an editor or a blinking cursor
-                        Text(model.preferences.searchQuery.isEmpty ? "Class or coach" : model.preferences.searchQuery).font(.system(size: 11.5))
+                        Text(model.preferences.searchQuery.isEmpty ? "Class or coach" : model.preferences.searchQuery).font(.system(size: 13))
                             .foregroundStyle(model.preferences.searchQuery.isEmpty ? palette.faint : palette.ink).frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         TextField("Class or coach", text: Binding(get: { model.preferences.searchQuery }, set: { model.updateSearch($0) }))
-                            .textFieldStyle(.plain).focusEffectDisabled().font(.system(size: 11.5)).foregroundStyle(palette.ink)
+                            .textFieldStyle(.plain).focusEffectDisabled().font(.system(size: 13)).foregroundStyle(palette.ink)
                     }
                     if !model.preferences.searchQuery.isEmpty {
-                        Button { model.updateSearch("") } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 10.5)).foregroundStyle(palette.faint) }
+                        Button { model.updateSearch("") } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(palette.faint) }
                             .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 5).tertiaSurface(fill: palette.pillSurface, border: palette.border, radius: 9)
+                .padding(.horizontal, 9).padding(.vertical, 6).tertiaSurface(fill: palette.pillSurface, border: palette.border, radius: 9)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, 14).padding(.vertical, 11)
     }
 
+    public static let popoverWidth: CGFloat = 436
+    public static let popoverHeight: CGFloat = 620
     /// Days in the date strip, shipped menu and README previews alike.
     public static let dateStripDays = 10
 
     private func dayPill(day: DateEntry, selected: Bool, palette: TertiaPalette) -> some View {
         VStack(spacing: 1) {
-            Text(day.weekday).font(.system(size: 8.5, weight: .medium, design: .monospaced)).tracking(0.8)
-            Text(day.dayNumber).font(.system(size: 12, weight: .semibold, design: .monospaced)).monospacedDigit()
+            Text(day.weekday).font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(0.8)
+            Text(day.dayNumber).font(.system(size: 14, weight: .semibold, design: .monospaced)).monospacedDigit()
         }
-        .frame(width: 44, height: 42)
+        .frame(width: 50, height: 48)
         .foregroundStyle(selected ? palette.pillSelectedText : palette.muted)
         .tertiaSurface(fill: selected ? palette.pillSelected : palette.pillSurface, border: selected ? palette.pillSelected : palette.border, radius: 9)
     }
@@ -1203,7 +1205,7 @@ public struct MenuBarScheduleView: View {
         if model.isLoading && items.isEmpty {
             VStack(spacing: 8) {
                 Spacer(); ProgressView()
-                Text("Loading public timetable...").font(.system(size: 11.5)).foregroundStyle(palette.muted)
+                Text("Loading public timetable...").font(.system(size: 13)).foregroundStyle(palette.muted)
                 Spacer()
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = model.errorMessage, items.isEmpty {
@@ -1211,11 +1213,11 @@ public struct MenuBarScheduleView: View {
         } else if items.isEmpty && !model.isShownDayCached(now: now) {
             emptyState(title: model.emptyScheduleMessage(index: index, now: now), detail: nil, button: "Load Schedule", palette: palette) { await model.load(forceRefresh: false) }
         } else if items.isEmpty {
-            VStack { Spacer(); Text(model.emptyScheduleMessage(index: index, now: now)).font(.system(size: 13, design: .serif)).foregroundStyle(palette.muted); Spacer() }
+            VStack { Spacer(); Text(model.emptyScheduleMessage(index: index, now: now)).font(.system(size: 14.5, design: .serif)).foregroundStyle(palette.muted); Spacer() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             PreviewableScroll(axis: .vertical, frozen: staticPreview) {
-                LazyVStack(spacing: 6) { ForEach(items) { classCard(session: $0, index: index, palette: palette, now: now) } }
+                LazyVStack(spacing: 7) { ForEach(items) { classCard(session: $0, index: index, palette: palette, now: now) } }
                     .padding(.horizontal, 14).padding(.vertical, 10)
             }
         }
@@ -1224,11 +1226,11 @@ public struct MenuBarScheduleView: View {
     private func emptyState(title: String, detail: String?, button: String, palette: TertiaPalette, action: @escaping @MainActor () async -> Void) -> some View {
         VStack(spacing: 10) {
             Spacer()
-            Text(title).font(.system(size: 14, design: .serif)).foregroundStyle(palette.ink)
-            if let detail { Text(detail).font(.system(size: 11)).foregroundStyle(palette.muted).multilineTextAlignment(.center) }
+            Text(title).font(.system(size: 15.5, design: .serif)).foregroundStyle(palette.ink)
+            if let detail { Text(detail).font(.system(size: 12.5)).foregroundStyle(palette.muted).multilineTextAlignment(.center) }
             Button { Task { await action() } } label: {
-                Text(button).font(.system(size: 11, weight: .medium, design: .monospaced)).tracking(1.0)
-                    .foregroundStyle(palette.ink).padding(.horizontal, 14).padding(.vertical, 6)
+                Text(button).font(.system(size: 12.5, weight: .medium, design: .monospaced)).tracking(1.0)
+                    .foregroundStyle(palette.ink).padding(.horizontal, 15).padding(.vertical, 7)
                     .tertiaSurface(fill: palette.pillSurface, border: palette.border, radius: TertiaMetrics.pillRadius)
             }.buttonStyle(.plain)
             Spacer()
@@ -1248,7 +1250,7 @@ public struct MenuBarScheduleView: View {
         let showBell = !classReminders.isEmpty || model.canScheduleReminder(for: session, now: now)
         VStack(spacing: 4) {
             CompactClassCard(
-                session: session, palette: palette, now: now, dense: false,
+                session: session, palette: palette, now: now, dense: false, expanded: true,
                 isBooked: inputs.isBooked, isBusy: model.busyClassId == session.id,
                 confirmingLateCancel: model.isConfirmingLateCancel(session.id), canCancelBooked: inputs.canCancelBooked,
                 activeReminderLabels: classReminders.map { ClassReminder.formatLeadTime(minutes: $0.leadMinutes) },
@@ -1265,11 +1267,11 @@ public struct MenuBarScheduleView: View {
     private func footerBar(count: Int, palette: TertiaPalette, now: Date) -> some View {
         let statusText = model.footerStatusText(count: count, now: now)
         return HStack {
-            Text(model.preferences.clubName.uppercased()).font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.3).foregroundStyle(palette.faint)
+            Text(model.preferences.clubName.uppercased()).font(.system(size: 10.5, weight: .medium, design: .monospaced)).tracking(1.3).foregroundStyle(palette.faint)
             Spacer()
-            Text(statusText).font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.1).foregroundStyle(palette.faint)
+            Text(statusText).font(.system(size: 10.5, weight: .medium, design: .monospaced)).tracking(1.1).foregroundStyle(palette.faint)
         }
-        .padding(.horizontal, 14).padding(.vertical, 7).background(palette.pillSurface)
+        .padding(.horizontal, 14).padding(.vertical, 8).background(palette.pillSurface)
     }
 }
 
@@ -1305,26 +1307,26 @@ struct ClubDropdownPanel: View {
                 let isSelected = club.id == selectedClubId
                 Button { onSelect(club) } label: {
                     HStack(spacing: 8) {
-                        Text(club.name).font(.system(size: 12, weight: isSelected ? .semibold : .regular)).foregroundStyle(palette.ink).lineLimit(1)
+                        Text(club.name).font(.system(size: 13.5, weight: isSelected ? .semibold : .regular)).foregroundStyle(palette.ink).lineLimit(1)
                         Spacer(minLength: 8)
                         if isSelected {
-                            Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.ink)
+                            Image(systemName: "checkmark").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(palette.ink)
                         } else if !club.shortCode.isEmpty {
-                            Text(club.shortCode).font(.system(size: 8.5, weight: .medium, design: .monospaced)).tracking(0.8).foregroundStyle(palette.faint)
+                            Text(club.shortCode).font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(0.8).foregroundStyle(palette.faint)
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .padding(.horizontal, 11).padding(.vertical, 7)
                     .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isSelected ? palette.pillSurface : .clear))
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
         }.padding(6)
 
-        PreviewableScroll(axis: .vertical, frozen: frozen) { content }.frame(width: 224, height: Self.height(clubCount: clubs.count))
+        PreviewableScroll(axis: .vertical, frozen: frozen) { content }.frame(width: 248, height: Self.height(clubCount: clubs.count))
         .tertiaSurface(fill: palette.card, border: palette.border, radius: TertiaMetrics.cardRadius)
         .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
     }
 
     /// The panel shows every club, scrolling past 9 rows.
-    static func height(clubCount: Int) -> CGFloat { min(CGFloat(clubCount) * 30 + 12, 276) }
+    static func height(clubCount: Int) -> CGFloat { min(CGFloat(clubCount) * 34 + 12, 318) }
 }

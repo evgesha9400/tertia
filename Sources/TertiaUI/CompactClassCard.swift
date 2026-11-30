@@ -75,13 +75,13 @@ public struct CompactClassCard: View {
                 Text("\(session.startTime) - \(session.endTime)").font(.system(size: dense ? 10.5 : (useExpanded ? 12.5 : 11), weight: .medium, design: .monospaced)).monospacedDigit().foregroundStyle(palette.ink)
             }
             HStack(alignment: .center, spacing: 6) {
-                Text(session.trainer.isEmpty ? "Instructor TBA" : session.trainer).font(.system(size: dense ? 10.5 : (useExpanded ? 12.5 : 11))).foregroundStyle(palette.muted).lineLimit(1)
+                Text(session.trainer.isEmpty ? "Instructor TBA" : session.trainer).font(.system(size: dense ? 10.5 : (useExpanded ? 13.5 : 11))).foregroundStyle(palette.muted).lineLimit(1)
                 Spacer(minLength: 6)
                 if !dense, let onToggleReminderPicker {
                     reminderBellButton(action: onToggleReminderPicker).fixedSize(horizontal: true, vertical: false)
                 }
                 trailingBadge(status: status).fixedSize(horizontal: true, vertical: false)
-                Text("\(session.durationMinutes)m").font(.system(size: useExpanded ? 11.5 : 10, design: .monospaced)).monospacedDigit().foregroundStyle(palette.faint).fixedSize(horizontal: true, vertical: false)
+                Text("\(session.durationMinutes)m").font(.system(size: useExpanded ? 12.5 : 10, weight: useExpanded ? .medium : .regular, design: .monospaced)).monospacedDigit().foregroundStyle(palette.faint).fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.horizontal, dense ? 9 : (useExpanded ? 12 : 11)).padding(.vertical, dense ? 6 : (useExpanded ? 9 : 8))
@@ -94,12 +94,12 @@ public struct CompactClassCard: View {
         let compactLabel = activeReminderLabels.first.map { first in
             activeReminderLabels.count > 1 ? "\(first)+\(activeReminderLabels.count - 1)" : first
         }
-        let bellHeight: CGFloat = useExpanded ? 22 : 19
+        let bellHeight: CGFloat = useExpanded ? 24 : 19
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: hasActive || isReminderPickerOpen ? "bell.fill" : "bell").font(.system(size: useExpanded ? 10.5 : 9, weight: .semibold))
+                Image(systemName: hasActive || isReminderPickerOpen ? "bell.fill" : "bell").font(.system(size: useExpanded ? 11.5 : 9, weight: .semibold))
                 if let compactLabel {
-                    Text(compactLabel).font(.system(size: useExpanded ? 10 : 8.5, weight: .semibold, design: .monospaced)).lineLimit(1)
+                    Text(compactLabel).font(.system(size: useExpanded ? 11 : 8.5, weight: .semibold, design: .monospaced)).lineLimit(1)
                 }
             }
             .foregroundStyle(hasActive ? palette.warningStatus : (isReminderPickerOpen ? palette.ink : palette.faint))
@@ -121,7 +121,7 @@ public struct CompactClassCard: View {
             StatusPill(status: status, palette: palette, expanded: useExpanded)
         } else {
             let colors = badge.chipColors(palette)
-            let chip = StatusChip(label: badge.label, fg: colors.fg, bg: colors.bg, border: colors.border, expanded: useExpanded)
+            let chip = StatusChip(label: badge.label, fg: colors.fg, bg: colors.bg, border: colors.border, expanded: useExpanded, isAction: badge.isAction)
             if badge.isAction {
                 Button { onAction?() } label: { chip }.buttonStyle(.plain).disabled(isBusy)
             } else {
@@ -151,10 +151,11 @@ struct StatusChip: View {
     let label: String
     let fg, bg, border: Color
     var expanded = false
+    var isAction = false
 
     var body: some View {
-        Text(label).font(.system(size: expanded ? 10 : 8.5, weight: .semibold, design: .monospaced)).tracking(0.8).foregroundStyle(fg)
-            .padding(.horizontal, expanded ? 8 : 7).padding(.vertical, expanded ? 3 : 2.5)
+        Text(label).font(.system(size: expanded ? 11 : 8.5, weight: .semibold, design: .monospaced)).tracking(expanded ? 0.6 : 0.8).foregroundStyle(fg)
+            .padding(.horizontal, expanded ? (isAction ? 11 : 9) : 7).padding(.vertical, expanded ? (isAction ? 4.5 : 4) : 2.5)
             .background(Capsule().fill(bg))
             .overlay(Capsule().stroke(border, lineWidth: border == .clear ? 0 : 1))
             .lineLimit(1)

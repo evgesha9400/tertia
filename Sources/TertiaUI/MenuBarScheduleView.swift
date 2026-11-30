@@ -1064,7 +1064,6 @@ public struct MenuBarScheduleView: View {
                         .tertiaSurface(fill: palette.card, border: palette.border, radius: TertiaMetrics.pillRadius)
                 }
                 HStack {
-                    Text(model.usesKeychain ? "Keychain only · Syncs on login, refresh & book" : "Local 0600 file · Syncs on login, refresh & book").font(.system(size: 11)).foregroundStyle(palette.faint)
                     Spacer()
                     Button { Task { await model.signIn() } } label: {
                         Text(model.isAuthBusy ? "Signing in..." : "Sign In")

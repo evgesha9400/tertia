@@ -110,6 +110,10 @@ enum TertiaEntrypoint {
             Darwin.alarm(25)
             Task { @MainActor in Foundation.exit(await renderPreviews(args: Array(rawArgs.dropFirst()))) }
             RunLoop.main.run()
+        } else if rawArgs.first == "render-icon" {
+            Darwin.alarm(20)
+            Task { @MainActor in Foundation.exit(await renderIcon(args: Array(rawArgs.dropFirst()))) }
+            RunLoop.main.run()
         } else if argv0 == "tertia" || TertiaCLI.shouldHandle(firstArg: rawArgs.first) {
             Task.detached { Foundation.exit(await TertiaCLI.run(args: rawArgs, reminderScheduler: UserNotificationReminderScheduler.live, onStateChanged: notifyCLIStateChanged)) }
             dispatchMain()
@@ -197,6 +201,48 @@ enum TertiaEntrypoint {
             }
             do { try png.write(to: fileURL); print("Rendered \(fileURL.path) (\(png.count) bytes)") }
             catch { FileHandle.standardError.write(Data("error: failed to write \(fileURL.path): \(error.localizedDescription)\n".utf8)); return 1 }
+        }
+        return 0
+    }
+
+    @MainActor
+    private static func renderIcon(args: [String]) async -> Int32 {
+        let usage = "usage: tertia render-icon --out <dir>"
+        let parsed: (values: [String: String], flags: Set<String>, positionals: [String])
+        do {
+            parsed = try TertiaCLI.parseOptions(args, valueFlags: ["--out"])
+            guard parsed.positionals.isEmpty else { throw CLIError.usage(usage) }
+        } catch CLIError.helpRequested { print(usage); return 0 } catch { FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8)); return 1 }
+
+        let outPath = parsed.values["--out"] ?? FileManager.default.currentDirectoryPath
+        let outURL = URL(fileURLWithPath: outPath, isDirectory: true)
+        do { try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true) }
+        catch { FileHandle.standardError.write(Data("error: failed to create output directory '\(outPath)': \(error.localizedDescription)\n".utf8)); return 1 }
+
+        var encodedByPx: [Int: Data] = [:]
+        for px in [16, 32, 64, 128, 256, 512, 1024] {
+            let renderer = ImageRenderer(content: TertiaAppIconView(size: CGFloat(px)).frame(width: CGFloat(px), height: CGFloat(px)))
+            renderer.scale = 1.0
+            guard let cg = renderer.cgImage else {
+                FileHandle.standardError.write(Data("error: failed to render icon \(px)px\n".utf8)); return 1
+            }
+            let rep = NSBitmapImageRep(cgImage: cg)
+            rep.size = NSSize(width: px, height: px)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                FileHandle.standardError.write(Data("error: failed to encode icon \(px)px\n".utf8)); return 1
+            }
+            encodedByPx[px] = png
+        }
+        let entries: [(String, Int)] = [
+            ("icon_16x16.png", 16), ("icon_16x16@2x.png", 32),
+            ("icon_32x32.png", 32), ("icon_32x32@2x.png", 64),
+            ("icon_128x128.png", 128), ("icon_128x128@2x.png", 256),
+            ("icon_256x256.png", 256), ("icon_256x256@2x.png", 512),
+            ("icon_512x512.png", 512), ("icon_512x512@2x.png", 1024),
+        ]
+        for (filename, px) in entries {
+            do { try encodedByPx[px]!.write(to: outURL.appendingPathComponent(filename)) }
+            catch { FileHandle.standardError.write(Data("error: failed to write \(filename): \(error.localizedDescription)\n".utf8)); return 1 }
         }
         return 0
     }

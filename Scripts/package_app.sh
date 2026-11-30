@@ -48,51 +48,10 @@ cp "$ROOT/Packaging/App-Info.plist" "$STAGE_APP/Contents/Info.plist"
 cp "$ROOT/Packaging/Widget-Info.plist" "$WIDGET_APPEX/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$STAGE_APP/Contents/Resources/LICENSE"
 
-# Generate crisp 512x512 AppIcon.icns from monochrome luxury T emblem (per-run iconset, removed on exit)
+# Generate AppIcon.icns from Tertia's native vector trefoil knot mark (per-run iconset, removed on exit)
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
-python3 - "$ICONSET_DIR" <<'PY'
-import struct, zlib, sys, os
-
-out_dir = sys.argv[1]
-
-def write_png(path, size):
-    rows = []
-    for y in range(size):
-        row = bytearray([0])
-        for x in range(size):
-            # Soft rounded obsidian squircle border + crisp ivory T emblem
-            nx = abs(x - size / 2.0) / (size / 2.0)
-            ny = abs(y - size / 2.0) / (size / 2.0)
-            r_dist = (nx ** 4.5 + ny ** 4.5) ** (1.0 / 4.5)
-            if r_dist > 0.96:
-                row.extend((0, 0, 0, 0))
-            elif r_dist > 0.91:
-                row.extend((38, 38, 38, 255))
-            else:
-                top_bar = int(0.28 * size) <= y < int(0.36 * size) and int(0.24 * size) <= x < int(0.76 * size)
-                stem = int(0.45 * size) <= x < int(0.55 * size) and int(0.28 * size) <= y < int(0.74 * size)
-                if top_bar or stem:
-                    row.extend((245, 245, 245, 255))
-                else:
-                    row.extend((10, 10, 10, 255))
-        rows.append(bytes(row))
-    raw = b"".join(rows)
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
-    with open(path, "wb") as f:
-        f.write(png)
-
-# Render each unique size once; the shell copies the @2x duplicates below.
-for s, name in [(16, "icon_16x16.png"), (32, "icon_32x32.png"), (64, "icon_32x32@2x.png"),
-                (128, "icon_128x128.png"), (256, "icon_256x256.png"), (512, "icon_512x512.png")]:
-    write_png(os.path.join(out_dir, name), s)
-PY
-cp "$ICONSET_DIR/icon_32x32.png" "$ICONSET_DIR/icon_16x16@2x.png"
-cp "$ICONSET_DIR/icon_256x256.png" "$ICONSET_DIR/icon_128x128@2x.png"
-cp "$ICONSET_DIR/icon_512x512.png" "$ICONSET_DIR/icon_256x256@2x.png"
+"$BUILD_OUT/TertiaApp" render-icon --out "$ICONSET_DIR"
 iconutil -c icns "$ICONSET_DIR" -o "$STAGE_APP/Contents/Resources/AppIcon.icns"
 
 # Entitlement-free host (signed without an entitlements plist) and sandboxed widget (network only): no App Groups, so ad-hoc and Developer ID builds

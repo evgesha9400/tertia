@@ -27,7 +27,7 @@ public enum KeychainError: Error, LocalizedError, Sendable, Equatable {
             if KeychainStore.isACLRejection(code) { return "App updated. Sign in again to reconnect Keychain." }
             #endif
             return "macOS Keychain error (OSStatus \(code))."
-        case .invalidData: return "The saved Tertia Keychain session is unreadable. Sign in again to replace it."
+        case .invalidData: return "The saved Tertia session is unreadable. Sign in again to replace it."
         case .unsupportedPlatform: return "Keychain storage requires a platform credential store implementation on this OS."
         case .previousSessionLost(let code, let cleanupError):
             return "Removed unreadable Keychain item, but saving the new session failed (OSStatus \(code)). Please sign in again."
@@ -72,14 +72,57 @@ public struct KeychainStore: Sendable {
         #endif
     }
 
+    public enum Storage: Sendable, Equatable {
+        case keychain(service: String, account: String)
+        case ownerOnlyFile(URL)
+    }
+
     public let service, account: String
+    public let storage: Storage
     private let hooks: Hooks
     #if canImport(Security) && os(macOS)
     private static let uiLock = NSLock()
     #endif
 
+    public var usesKeychain: Bool {
+        if case .keychain = storage { return true }
+        return false
+    }
+
     public init(service: String = "club.tertia.macos", account: String = "member-session", hooks: Hooks = .live) {
-        self.service = service; self.account = account; self.hooks = hooks
+        self.service = service; self.account = account; self.storage = .keychain(service: service, account: account); self.hooks = hooks
+    }
+
+    public init(sessionFileURL: URL, hooks: Hooks = .live) {
+        self.service = "club.tertia.macos.file"
+        self.account = "member-session"
+        self.storage = .ownerOnlyFile(sessionFileURL)
+        self.hooks = hooks
+    }
+
+    /// True only when the running binary carries an Apple signing team; ad-hoc builds change CDHash on every rebuild.
+    public static var hasStableSigningTeam: Bool {
+        #if canImport(Security) && os(macOS)
+        var code: SecCode?
+        guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess, let staticCode else { return false }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any],
+              let team = dict[kSecCodeInfoTeamIdentifier as String] as? String
+        else { return false }
+        return !team.isEmpty
+        #else
+        return false
+        #endif
+    }
+
+    /// Selects Keychain when Apple-signed (stable designated requirement across rebuilds) or `session.json` (0600) when ad-hoc.
+    public static func defaultForStore(_ store: SharedStateStore, hooks: Hooks = .live, hasStableTeam: Bool = KeychainStore.hasStableSigningTeam) -> KeychainStore {
+        hasStableTeam
+            ? KeychainStore(service: "club.tertia.macos", account: "member-session", hooks: hooks)
+            : KeychainStore(sessionFileURL: store.primaryDirectoryURL.appendingPathComponent("session.json"), hooks: hooks)
     }
 
     #if canImport(Security)
@@ -124,8 +167,12 @@ public struct KeychainStore: Sendable {
     /// Returns `.interactionRestoreFailed` as a warning when the save completed but the UI setting was not restored.
     @discardableResult
     public func saveSession(_ session: MemberSession) throws -> KeychainError? {
-        var warning: KeychainError?
         let data = try JSONEncoder().encode(session)
+        if case .ownerOnlyFile(let fileURL) = storage {
+            try Self.saveSessionData(data, to: fileURL)
+            return nil
+        }
+        var warning: KeychainError?
         let found = try copyData(&warning).status
         var status = found == errSecSuccess ? try withoutUI(&warning) { SecItemUpdate(baseQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary) } : found
         var addQuery = baseQuery
@@ -150,6 +197,9 @@ public struct KeychainStore: Sendable {
     /// `readSession` plus `.interactionRestoreFailed` as a warning when the read completed but the Keychain UI setting
     /// was not restored.
     public func readSessionWithWarning() throws -> (session: MemberSession?, warning: KeychainError?) {
+        if case .ownerOnlyFile(let fileURL) = storage {
+            return (try Self.readSessionFile(at: fileURL), nil)
+        }
         var warning: KeychainError?
         let (status, data) = try copyData(&warning)
         if status == errSecItemNotFound { return (nil, warning) }
@@ -162,6 +212,10 @@ public struct KeychainStore: Sendable {
     /// delete completed but the UI setting was not restored.
     @discardableResult
     public func deleteSession() throws -> KeychainError? {
+        if case .ownerOnlyFile(let fileURL) = storage {
+            try Self.deleteSessionFile(at: fileURL)
+            return nil
+        }
         var warning: KeychainError?
         let status = try withoutUI(&warning) { SecItemDelete(baseQuery as CFDictionary) }
         if status == errSecSuccess || status == errSecItemNotFound { return warning }
@@ -185,6 +239,79 @@ public struct KeychainStore: Sendable {
         if proc.terminationReason == .exit && proc.terminationStatus == 0 { return warning }
         #endif
         throw KeychainError.osStatus(status)
+    }
+
+    private static func saveSessionData(_ data: Data, to fileURL: URL) throws {
+        let dir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let tmpURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)")
+        var openFd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard openFd >= 0 else { throw KeychainError.osStatus(errno) }
+        var committed = false
+        defer {
+            if openFd >= 0 { _ = close(openFd) }
+            if !committed { _ = unlink(tmpURL.path) }
+        }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                #if canImport(Darwin)
+                let n = Darwin.write(openFd, base.advanced(by: written), raw.count - written)
+                #else
+                let n = write(openFd, base.advanced(by: written), raw.count - written)
+                #endif
+                if n > 0 { written += n }
+                else if n < 0 && errno == EINTR { continue }
+                else { throw KeychainError.osStatus(errno) }
+            }
+        }
+        guard fchmod(openFd, 0o600) == 0, fsync(openFd) == 0 else { throw KeychainError.osStatus(errno) }
+        let fdToClose = openFd
+        openFd = -1
+        guard close(fdToClose) == 0 else { throw KeychainError.osStatus(errno) }
+        guard rename(tmpURL.path, fileURL.path) == 0 else { throw KeychainError.osStatus(errno) }
+        committed = true
+    }
+
+    private static func readSessionFile(at fileURL: URL) throws -> MemberSession? {
+        let fd = open(fileURL.path, O_RDONLY | O_NOFOLLOW)
+        if fd < 0 {
+            if errno == ENOENT { return nil }
+            if errno == ELOOP { throw KeychainError.invalidData }
+            throw KeychainError.osStatus(errno)
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { throw KeychainError.osStatus(errno) }
+        guard (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0, st.st_size <= 1_048_576 else {
+            throw KeychainError.invalidData
+        }
+        var bytes = Data()
+        var buf = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            #if canImport(Darwin)
+            let n = buf.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress!, $0.count) }
+            #else
+            let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress!, $0.count) }
+            #endif
+            if n > 0 {
+                guard bytes.count + n <= 1_048_576 else { throw KeychainError.invalidData }
+                bytes.append(contentsOf: buf[..<n])
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw KeychainError.osStatus(errno)
+            }
+        }
+        do { return try JSONDecoder().decode(MemberSession.self, from: bytes) } catch { throw KeychainError.invalidData }
+    }
+
+    private static func deleteSessionFile(at fileURL: URL) throws {
+        if unlink(fileURL.path) == 0 || errno == ENOENT { return }
+        throw KeychainError.osStatus(errno)
     }
     #else
     @discardableResult public func saveSession(_ session: MemberSession) throws -> KeychainError? { throw KeychainError.unsupportedPlatform }

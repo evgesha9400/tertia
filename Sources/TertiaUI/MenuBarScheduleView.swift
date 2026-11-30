@@ -60,11 +60,15 @@ public final class ScheduleViewModel: ObservableObject {
     private var alignmentSaveError: Error?
     /// Widget-copy failure of the last club realignment; `signIn` reports it instead of a plain success banner.
     private var alignmentMirrorError: Error?
+    /// Set only when `reloadLocalState` failed because an unreadable/ACL-rejected stored credential exists on disk.
+    private var bannerClearsUnreadableCredential = false
 
-    public init(store: SharedStateStore = SharedStateStore(), keychain: KeychainStore = KeychainStore(), client: PublicTimetableClient? = nil,
+    public var usesKeychain: Bool { keychain.usesKeychain }
+
+    public init(store: SharedStateStore = SharedStateStore(), keychain: KeychainStore? = nil, client: PublicTimetableClient? = nil,
                 bookingClient: MobileBookingClient = MobileBookingClient(), reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: (@Sendable () -> Void)? = nil) {
         self.store = store
-        self.keychain = keychain
+        self.keychain = keychain ?? KeychainStore.defaultForStore(store)
         self.client = client ?? PublicTimetableClient(store: store)
         self.bookingClient = bookingClient
         self.reminderScheduler = reminderScheduler
@@ -123,6 +127,7 @@ public final class ScheduleViewModel: ObservableObject {
         bookings = state?.bookings
         switch result {
         case .success(let read):
+            bannerClearsUnreadableCredential = false
             // The locked read's catalog: the 17 public clubs when signed out, the public catalog when signed in.
             if read.session == nil { signedOutCatalog = read.catalog } else { clubCatalog = read.catalog }
             if let warning = read.warning { showBanner(warning.localizedDescription, isError: true) }
@@ -147,6 +152,7 @@ public final class ScheduleViewModel: ObservableObject {
             if let kcError = error as? KeychainError {
                 let detail = kcError.localizedDescription.hasSuffix(".") ? String(kcError.localizedDescription.dropLast()) : kcError.localizedDescription
                 showBanner(kcError.isACLRejection || kcError == .invalidData ? kcError.localizedDescription : "Saved sign-in unreadable (\(detail)). Sign in again.", isError: true)
+                bannerClearsUnreadableCredential = kcError.isACLRejection || kcError == .invalidData
             } else {
                 showBanner("Could not read the saved account state: \(error.localizedDescription)", isError: true)
             }
@@ -450,7 +456,7 @@ public final class ScheduleViewModel: ObservableObject {
         isAccountOpen = false
         showSignedOut()
         if let cacheError = result.cacheError { showBanner("Signed out, but clearing cached bookings failed: \(cacheError.localizedDescription)", warnings: warnings, isError: true) }
-        else { showBanner(warnings.isEmpty ? "Signed out. Keychain token cleared." : "Signed out.", warnings: warnings, isError: false) }
+        else { showBanner(warnings.isEmpty ? (usesKeychain ? "Signed out. Keychain token cleared." : "Signed out. Local session cleared.") : "Signed out.", warnings: warnings, isError: false) }
     }
 
     /// Shows the signed-out state right after this menu's credential was removed (sign-out, a cleared expiry, or a lost
@@ -814,7 +820,26 @@ public final class ScheduleViewModel: ObservableObject {
             && model.keychain.service.hasPrefix("club.tertia.macos.selftest.") && model.keychain.service != KeychainStore().service
     }
 
-    private func showBanner(_ message: String, isError: Bool) { bannerMessage = message; bannerIsError = isError }
+    private func showBanner(_ message: String, isError: Bool) { bannerClearsUnreadableCredential = false; bannerMessage = message; bannerIsError = isError }
+
+    public func dismissBanner() {
+        let shouldClear = bannerClearsUnreadableCredential
+        bannerClearsUnreadableCredential = false
+        bannerMessage = nil
+        clearLateConfirm()
+        guard shouldClear, !isAccountBusy else { return }
+        do {
+            let result = try store.clearSession(expectedSession: nil, keychain: keychain)
+            onStateChanged?()
+            if let cacheError = result.cacheError {
+                showBanner("Cleared stale sign-in, but clearing cached bookings failed: \(cacheError.localizedDescription)", warnings: result.warning.map { [$0] } ?? [], isError: true)
+            } else if let warning = result.warning {
+                showBanner(warning.localizedDescription, isError: true)
+            }
+        } catch {
+            showBanner("Could not clear stale sign-in: \(error.localizedDescription)", isError: true)
+        }
+    }
 
     /// `message` followed by every Keychain warning (never hidden by another error); any warning makes it an error banner.
     private func showBanner(_ message: String, warnings: [KeychainError], isError: Bool) {
@@ -1039,7 +1064,7 @@ public struct MenuBarScheduleView: View {
                         .tertiaSurface(fill: palette.card, border: palette.border, radius: TertiaMetrics.pillRadius)
                 }
                 HStack {
-                    Text("Keychain only · Syncs on login, refresh & book").font(.system(size: 9.5)).foregroundStyle(palette.faint)
+                    Text(model.usesKeychain ? "Keychain only · Syncs on login, refresh & book" : "Local 0600 file · Syncs on login, refresh & book").font(.system(size: 9.5)).foregroundStyle(palette.faint)
                     Spacer()
                     Button { Task { await model.signIn() } } label: {
                         Text(model.isAuthBusy ? "Signing in..." : "Sign In")
@@ -1060,7 +1085,7 @@ public struct MenuBarScheduleView: View {
             Circle().fill(accent).frame(width: 6, height: 6).padding(.top, 4)
             Text(text).font(.system(size: 10.5)).foregroundStyle(palette.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            Button { model.bannerMessage = nil; model.confirmLateCancelId = nil } label: {
+            Button { model.dismissBanner() } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(palette.faint).padding(.top, 2)
             }
             .buttonStyle(.plain)

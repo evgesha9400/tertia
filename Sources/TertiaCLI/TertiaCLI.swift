@@ -86,8 +86,9 @@ public enum TertiaCLI {
     /// Checks entitlement and saves the club atomically (`selectEntitledClub`), then warms its public timetable (best
     /// effort). `nil` means the club is not available to the current account; `warning` names a Keychain UI-restore
     /// warning and a failed widget-mirror write (the club itself was saved); the caller reports it once.
-    public static func applyWidgetClub(clubId: Int, store: SharedStateStore, keychain: KeychainStore = KeychainStore(), client: PublicTimetableClient, onStateChanged: @Sendable () -> Void = {}) async throws -> (club: Club, warning: String?)? {
-        guard let selected = try store.selectEntitledClub(clubId: clubId, keychain: keychain) else { return nil }
+    public static func applyWidgetClub(clubId: Int, store: SharedStateStore, keychain: KeychainStore? = nil, client: PublicTimetableClient, onStateChanged: @Sendable () -> Void = {}) async throws -> (club: Club, warning: String?)? {
+        let resolvedKeychain = keychain ?? KeychainStore.defaultForStore(store)
+        guard let selected = try store.selectEntitledClub(clubId: clubId, keychain: resolvedKeychain) else { return nil }
         _ = try? await client.fetchSchedule(clubId: selected.club.id, date: LondonCalendar.londonTodayIso(), forceRefresh: false)
         onStateChanged()
         let warning = (selected.warning.map { " \($0.localizedDescription)" } ?? "") + mirrorWarning(selected.mirrorError)
@@ -258,12 +259,13 @@ public enum TertiaCLI {
         }
     }
 
-    public static func run(args: [String], store: SharedStateStore = SharedStateStore(), keychain: KeychainStore = KeychainStore(),
+    public static func run(args: [String], store: SharedStateStore = SharedStateStore(), keychain: KeychainStore? = nil,
                            client: PublicTimetableClient? = nil, bookingClient: MobileBookingClient = MobileBookingClient(),
                            reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {}) async -> Int32 {
         let cmd = args.first ?? "help"
         let rest = Array(args.dropFirst())
         let timetableClient = client ?? PublicTimetableClient(store: store)
+        let resolvedKeychain = keychain ?? KeychainStore.defaultForStore(store)
 
         do {
             switch cmd {
@@ -272,28 +274,28 @@ public enum TertiaCLI {
                 guard rest.isEmpty else { throw CLIError.usage("usage: tertia version") }
                 print("tertia \(version)")
             case "timetable": try await runTimetable(args: rest, store: store, client: timetableClient)
-            case "clubs": try runClubs(args: rest, store: store, keychain: keychain)
-            case "set-club": try await runSetClub(args: rest, store: store, keychain: keychain, client: timetableClient, onStateChanged: onStateChanged)
-            case "login": try await runLogin(args: rest, store: store, keychain: keychain, client: timetableClient, bookingClient: bookingClient, onStateChanged: onStateChanged)
+            case "clubs": try runClubs(args: rest, store: store, keychain: resolvedKeychain)
+            case "set-club": try await runSetClub(args: rest, store: store, keychain: resolvedKeychain, client: timetableClient, onStateChanged: onStateChanged)
+            case "login": try await runLogin(args: rest, store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, onStateChanged: onStateChanged)
             case "logout":
                 try requireNoPositionals(try parseOptions(rest), usage: "usage: tertia logout")
-                let (_, cacheError, warning) = try store.clearSession(keychain: keychain)
+                let (_, cacheError, warning) = try store.clearSession(keychain: resolvedKeychain)
                 onStateChanged()
                 if let warning { writeStderr("warning: \(warning.localizedDescription)") }
-                if let cacheError { throw CLIError.usage("Signed out (Keychain token removed), but clearing cached bookings failed: \(cacheError.localizedDescription)") }
-                print("Signed out. Keychain token and cached bookings removed.")
-            case "bookings": try await runBookings(args: rest, store: store, keychain: keychain, bookingClient: bookingClient, onStateChanged: onStateChanged)
+                if let cacheError { throw CLIError.usage("Signed out (token removed), but clearing cached bookings failed: \(cacheError.localizedDescription)") }
+                print(resolvedKeychain.usesKeychain ? "Signed out. Keychain token and cached bookings removed." : "Signed out. Local session and cached bookings removed.")
+            case "bookings": try await runBookings(args: rest, store: store, keychain: resolvedKeychain, bookingClient: bookingClient, onStateChanged: onStateChanged)
             case "book", "cancel":
                 let isCancel = cmd == "cancel"
                 let parsed = try parseOptions(rest, boolFlags: isCancel ? ["--late"] : [])
                 let classId = try singlePositiveInt(parsed, usage: "usage: tertia \(cmd) <class_id>\(isCancel ? " [--late]" : "")")
-                print(try await performMutation(classId: classId, isCancel: isCancel, late: parsed.flags.contains("--late"), store: store, keychain: keychain, client: timetableClient, bookingClient: bookingClient, onStateChanged: onStateChanged))
+                print(try await performMutation(classId: classId, isCancel: isCancel, late: parsed.flags.contains("--late"), store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, onStateChanged: onStateChanged))
             case "reminders": try runReminders(args: rest, store: store)
-            case "remind": try await runRemind(args: rest, store: store, keychain: keychain, client: timetableClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
+            case "remind": try await runRemind(args: rest, store: store, keychain: resolvedKeychain, client: timetableClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
             case "unremind": try await runUnremind(args: rest, store: store, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
             case "mcp":
                 try requireNoPositionals(try parseOptions(rest), usage: "usage: tertia mcp")
-                await MCPServer.run(store: store, keychain: keychain, client: timetableClient, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
+                await MCPServer.run(store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
             default:
                 writeStderr("error: unknown command '\(cmd)'\n\(usageText)")
                 return 1

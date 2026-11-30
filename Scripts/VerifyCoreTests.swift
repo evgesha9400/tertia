@@ -767,6 +767,7 @@ struct VerifyCoreTests {
             ("loop9", loop9),
             ("loop10", loop10),
             ("remindersSuite", remindersSuite),
+            ("iconSessionAndBannerSuite", iconSessionAndBannerSuite),
         ]
         for (name, suite) in suites {
             let began = Date()
@@ -6021,5 +6022,148 @@ func loopbackConnect(_ port: Int) -> Int32 {
         let sym = symDir.appendingPathComponent("tertia"); try ctx.fm.createSymbolicLink(atPath: sym.path, withDestinationPath: bin)
         let help = try runSubprocess(sym.path, args: ["remind", "--help"])
         try assertTrue(help.status == 0 && help.stdout.contains("tertia remind") && help.stdout.contains("tertia reminders"), "bundled tertia CLI documents reminder subcommands")
+    }
+}
+
+/// Verifies the trefoil knot AppIcon bundle/pixels, ad-hoc 0600 `session.json` backend isolation and selection,
+/// and persistent deletion of stale unreadable credentials when dismissing the warning banner.
+@MainActor func iconSessionAndBannerSuite(_ ctx: TestContext) async throws {
+    let fm = ctx.fm
+    let root = URL(fileURLWithPath: fm.currentDirectoryPath)
+
+    // 1. Trefoil knot app icon in bundle + package_app.sh + rendered pixel shape
+    do {
+        let pkgScript = try String(contentsOf: root.appendingPathComponent("Scripts/package_app.sh"), encoding: .utf8)
+        try assertTrue(pkgScript.contains("render-icon --out") && !pkgScript.contains("top_bar") && !pkgScript.contains("luxury T emblem"),
+                       "package_app.sh renders AppIcon.icns via TertiaApp render-icon instead of blocky T Python script")
+
+        let rawBin = ProcessInfo.processInfo.environment["TERTIA_APP_BIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "dist/Tertia.app/Contents/MacOS/Tertia"
+        let binURL = URL(fileURLWithPath: rawBin, relativeTo: root).standardizedFileURL
+        let icnsURL = binURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/AppIcon.icns")
+        let icnsImage = NSImage(contentsOf: icnsURL)
+        try assertTrue(fm.fileExists(atPath: icnsURL.path) && icnsImage != nil && (icnsImage?.size.width ?? 0) > 0,
+                       "bundled AppIcon.icns exists and decodes cleanly")
+
+        let renderer = ImageRenderer(content: TertiaAppIconView(size: 128).frame(width: 128, height: 128))
+        renderer.scale = 1.0
+        guard let cg = renderer.cgImage else { throw AssertionFailure(description: "FAIL: TertiaAppIconView did not render cgImage") }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        func rgba(_ x: Int, _ y: Int) -> (r: Int, g: Int, b: Int, a: Int) {
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return (0, 0, 0, 0) }
+            return (Int(round(c.redComponent * 255)), Int(round(c.greenComponent * 255)), Int(round(c.blueComponent * 255)), Int(round(c.alphaComponent * 255)))
+        }
+        try assertTrue((rep.pixelsWide, rep.pixelsHigh) == (128, 128), "icon renders at exact 128x128 pixels")
+        try assertTrue(rgba(2, 2).a < 20, "icon corner margin outside squircle is transparent")
+        let bg = rgba(18, 64)
+        try assertTrue(bg.a > 240 && bg.r < 30 && bg.g < 30 && bg.b < 30, "squircle interior uses obsidian fill (\(bg))")
+        var ivoryPixels = 0, topBarIvory = 0
+        for y in 0..<128 {
+            for x in 0..<128 {
+                let p = rgba(x, y)
+                if p.a > 200 && p.r > 200 && p.g > 200 && p.b > 200 {
+                    ivoryPixels += 1
+                    if y == 40 && (36...92).contains(x) { topBarIvory += 1 }
+                }
+            }
+        }
+        try assertTrue(ivoryPixels > 300 && topBarIvory < 45, "icon draws multi-stroke trefoil knot rather than solid T crossbar (ivory=\(ivoryPixels), row40=\(topBarIvory))")
+    }
+
+    // 2. Owner-only 0600 `session.json` backend + defaultForStore selection + symlink/corrupt guards
+    do {
+        let dir = ctx.scratch("file-session-store"), mdir = ctx.scratch("file-session-mirror")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: mdir, withIntermediateDirectories: true)
+        let st = SharedStateStore(primaryDirectory: dir, mirrorDirectory: mdir)
+        let adhocKC = KeychainStore.defaultForStore(st, hasStableTeam: false)
+        let signedKC = KeychainStore.defaultForStore(st, hasStableTeam: true)
+        try assertTrue(!adhocKC.usesKeychain && signedKC.usesKeychain, "defaultForStore chooses 0600 file when ad-hoc and Keychain when team-signed")
+
+        try adhocKC.saveSession(memberA)
+        let sessionURL = dir.appendingPathComponent("session.json")
+        let mirrorSessionURL = mdir.appendingPathComponent("session.json")
+        let attrs = try fm.attributesOfItem(atPath: sessionURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        try assertEqual(perms, 0o600, "saved session.json has strict 0600 owner-only permissions")
+        try assertTrue(!fm.fileExists(atPath: mirrorSessionURL.path), "session.json is never copied to widget mirror")
+        try assertEqual(try adhocKC.readSession(), memberA, "0600 session.json round-trips memberA")
+
+        // Second process / VM / CLI instance sharing the same directory reads the session immediately with zero Keychain prompts
+        let cliClubs = try await captureOutput {
+            await TertiaCLI.run(args: ["clubs", "--json"], store: st, keychain: KeychainStore.defaultForStore(st, hasStableTeam: false))
+        }
+        let vm = ScheduleViewModel(store: st, keychain: KeychainStore.defaultForStore(st, hasStableTeam: false), client: mockPublicClient(store: st), bookingClient: MobileMock().client)
+        try assertTrue(cliClubs.code == 0 && !cliClubs.out.contains("Battersea") && vm.memberSession == memberA && !vm.usesKeychain,
+                       "CLI and ScheduleViewModel share 0600 session.json and report usesKeychain=false")
+
+        // Updating and deleting session works cleanly
+        try adhocKC.saveSession(memberB)
+        try assertEqual(try adhocKC.readSession(), memberB, "saveSession overwrites existing session.json atomically")
+        try adhocKC.deleteSession()
+        try assertTrue(try adhocKC.readSession() == nil && !fm.fileExists(atPath: sessionURL.path), "deleteSession unlinks session.json")
+
+        // Symlink rejection + corrupt JSON rejection
+        let target = dir.appendingPathComponent("symlink-target.json")
+        try Data("{}".utf8).write(to: target)
+        try fm.createSymbolicLink(at: sessionURL, withDestinationURL: target)
+        try await assertThrows("symlink at session.json is rejected") { _ = try adhocKC.readSession() }
+        try adhocKC.deleteSession()
+        try Data("{corrupt".utf8).write(to: sessionURL)
+        do {
+            _ = try adhocKC.readSession()
+            throw AssertionFailure(description: "FAIL: corrupt session.json must throw KeychainError.invalidData")
+        } catch KeychainError.invalidData {}
+    }
+
+    // 3. Banner dismissal deletes stale unreadable credential so reopen stays clean, without touching valid sessions on normal errors
+    do {
+        // 3a. Corrupt session.json
+        let dir = ctx.scratch("banner-corrupt")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let st = SharedStateStore(primaryDirectory: dir)
+        let kc = KeychainStore.defaultForStore(st, hasStableTeam: false)
+        let sessionURL = dir.appendingPathComponent("session.json")
+        try Data("{not-json".utf8).write(to: sessionURL)
+
+        let stateChanges = Locked(0)
+        let vm = ScheduleViewModel(store: st, keychain: kc, client: mockPublicClient(store: st), bookingClient: MobileMock().client) { stateChanges.mutate { $0 += 1 } }
+        try assertTrue(vm.bannerIsError && (vm.bannerMessage ?? "").contains("unreadable") && fm.fileExists(atPath: sessionURL.path),
+                       "unreadable session.json shows error banner on launch while keeping UI signed out")
+        vm.dismissBanner()
+        try assertTrue(vm.bannerMessage == nil && !fm.fileExists(atPath: sessionURL.path) && stateChanges.value >= 1,
+                       "dismissBanner deletes corrupt session.json and fires onStateChanged")
+        vm.handleAppear()
+        try assertTrue(vm.bannerMessage == nil && vm.memberSession == nil, "subsequent handleAppear stays clean with no recurring banner")
+
+        // 3b. ACL-rejected Keychain item (-25308) with real throwaway item removed via `/usr/bin/security` fallback
+        let dirACL = ctx.scratch("banner-acl")
+        try fm.createDirectory(at: dirACL, withIntermediateDirectories: true)
+        let stACL = SharedStateStore(primaryDirectory: dirACL)
+        let aclSvc = ctx.keychainService("banner-acl")
+        _ = try runSubprocess("/usr/bin/security", args: ["add-generic-password", "-U", "-s", aclSvc, "-a", "member-session", "-w", "stale-token"])
+        let kcACLRead = KeychainStore(service: aclSvc, account: "member-session", hooks: .init(statusOverride: errSecInteractionNotAllowed))
+        let vmACL = ScheduleViewModel(store: stACL, keychain: kcACLRead, client: mockPublicClient(store: stACL), bookingClient: MobileMock().client)
+        try assertEqual(vmACL.bannerMessage, "App updated. Sign in again to reconnect Keychain.", "ACL-rejected Keychain shows update banner")
+        vmACL.dismissBanner()
+        let findAfter = try runSubprocess("/usr/bin/security", args: ["find-generic-password", "-s", aclSvc, "-a", "member-session"])
+        try assertTrue(vmACL.bannerMessage == nil && findAfter.status != 0, "dismissBanner removes stale ACL-rejected Keychain item")
+        let kcClean = KeychainStore(service: aclSvc, account: "member-session")
+        let vmAfter = ScheduleViewModel(store: stACL, keychain: kcClean, client: mockPublicClient(store: stACL), bookingClient: MobileMock().client)
+        vmAfter.handleAppear()
+        try assertTrue(vmAfter.bannerMessage == nil, "reopening after dismissing ACL banner shows no warning")
+
+        // 3c. Normal error banner dismissal preserves a valid signed-in session
+        let dirKeep = ctx.scratch("banner-keep"), kcKeep = KeychainStore.defaultForStore(SharedStateStore(primaryDirectory: dirKeep), hasStableTeam: false)
+        let stKeep = SharedStateStore(primaryDirectory: dirKeep)
+        try loginSeed(stKeep, memberA, kcKeep, [])
+        let failSync = MobileMock()
+        failSync.classesStatus.value[memberA.token] = 503
+        failSync.errorMessages.value[memberA.token] = "Upstream busy"
+        let vmKeep = ScheduleViewModel(store: stKeep, keychain: kcKeep, client: mockPublicClient(store: stKeep), bookingClient: failSync.client)
+        await vmKeep.load(forceRefresh: true)
+        try assertTrue(vmKeep.bannerIsError && (vmKeep.bannerMessage ?? "").contains("Upstream busy"), "normal bookings sync error shows banner")
+        vmKeep.dismissBanner()
+        try assertTrue(vmKeep.bannerMessage == nil && vmKeep.memberSession == memberA && (try kcKeep.readSession()) == memberA,
+                       "dismissing a non-credential banner preserves the signed-in session on disk")
     }
 }

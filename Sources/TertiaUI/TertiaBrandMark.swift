@@ -67,6 +67,29 @@ public struct TertiaWordmarkView: View {
     }
 }
 
+public struct TertiaAppIconView: View {
+    public let size: CGFloat
+
+    public init(size: CGFloat = 512) { self.size = size }
+
+    public var body: some View {
+        let inset = size * 0.04
+        let tile = size - inset * 2
+        let squircle = RoundedRectangle(cornerRadius: tile * 0.2237, style: .continuous)
+        ZStack {
+            squircle
+                .fill(Color(red: 10.0 / 255.0, green: 10.0 / 255.0, blue: 10.0 / 255.0))
+                .overlay {
+                    squircle.strokeBorder(Color(red: 38.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0), lineWidth: max(1, size * 0.015))
+                }
+            TertiaBrandMark(size: size * 0.56, color: Color(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 245.0 / 255.0))
+        }
+        .frame(width: tile, height: tile)
+        .padding(inset)
+        .frame(width: size, height: size)
+    }
+}
+
 @MainActor
 public func makeTertiaMenuBarImage(pointSize: CGFloat = 17) -> NSImage {
     let renderer = ImageRenderer(content: TertiaBrandMark(size: pointSize, color: .black).frame(width: pointSize + 3, height: pointSize + 1))

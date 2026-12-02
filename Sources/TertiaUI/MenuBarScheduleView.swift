@@ -29,6 +29,7 @@ public final class ScheduleViewModel: ObservableObject {
     @Published public var bannerIsError = false
     @Published public var notificationsDenied = false
     @Published public var bannerShowsNotificationSettings = false
+    @Published public var cliInstallStatus: CLIInstallStatus = .notInstalled
     /// Fixed clock for previews and tests; `nil` means booking checks use the time of the click.
     public var nowOverride: Date?
 
@@ -42,6 +43,7 @@ public final class ScheduleViewModel: ObservableObject {
     private let keychain: KeychainStore
     private let reminderScheduler: (any ReminderScheduler)?
     private let openNotificationSettingsHandler: (@MainActor () -> Void)?
+    private let cliInstaller: CLIInstaller
     private let onStateChanged: (@Sendable () -> Void)?
     /// Bumped by every `load`; only the newest load may write `snapshot`, `errorMessage`, or `isLoading`.
     private var loadGeneration: UInt64 = 0
@@ -71,15 +73,18 @@ public final class ScheduleViewModel: ObservableObject {
 
     public init(store: SharedStateStore = SharedStateStore(), keychain: KeychainStore? = nil, client: PublicTimetableClient? = nil,
                 bookingClient: MobileBookingClient = MobileBookingClient(), reminderScheduler: (any ReminderScheduler)? = nil,
-                onStateChanged: (@Sendable () -> Void)? = nil, openNotificationSettings: (@MainActor () -> Void)? = nil) {
+                onStateChanged: (@Sendable () -> Void)? = nil, openNotificationSettings: (@MainActor () -> Void)? = nil,
+                cliInstaller: CLIInstaller = .live) {
         self.store = store
         self.keychain = keychain ?? KeychainStore.defaultForStore(store)
         self.client = client ?? PublicTimetableClient(store: store)
         self.bookingClient = bookingClient
         self.reminderScheduler = reminderScheduler
         self.openNotificationSettingsHandler = openNotificationSettings
+        self.cliInstaller = cliInstaller
         self.onStateChanged = onStateChanged
         reloadLocalState(autoLoad: false)
+        refreshCLIStatus()
     }
 
     /// Sign-in and class actions own the account state while they run; a public timetable load does not.
@@ -96,6 +101,7 @@ public final class ScheduleViewModel: ObservableObject {
     /// Menu appearance: reloads disk state without scheduling a timetable load of its own, because the view runs exactly
     /// one `load(forceRefresh: false)` right after (one public request on a cold cache, never two).
     public func handleAppear() {
+        refreshCLIStatus()
         guard !isAccountBusy else { hasPendingDiskSync = true; return }
         hasPendingDiskSync = false
         reloadLocalState(autoLoad: false)
@@ -861,6 +867,35 @@ public final class ScheduleViewModel: ObservableObject {
         }
     }
 
+    public func refreshCLIStatus() { cliInstallStatus = cliInstaller.status() }
+
+    public func installCLI() {
+        do {
+            let res = try cliInstaller.install()
+            refreshCLIStatus()
+            showBanner("\(res.replaced ? "Updated" : "Installed") 'tertia' at \(CLIInstaller.displayPath(res.linkURL)).", isError: false)
+        } catch {
+            refreshCLIStatus()
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func uninstallCLI() {
+        do {
+            let removed = try cliInstaller.uninstall()
+            refreshCLIStatus()
+            if removed.isEmpty {
+                showBanner("Command-line tool is not installed.", isError: false)
+            } else {
+                let paths = removed.map { CLIInstaller.displayPath($0) }.joined(separator: ", ")
+                showBanner("Removed 'tertia' from \(paths).", isError: false)
+            }
+        } catch {
+            refreshCLIStatus()
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
     private func showBanner(_ message: String, isError: Bool) {
         bannerClearsUnreadableCredential = false
         bannerShowsNotificationSettings = false
@@ -1003,6 +1038,7 @@ public struct MenuBarScheduleView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !staticPreview else { return }
+            model.refreshCLIStatus()
             Task { await model.reconcileReminders(requestPermission: false) }
         }
     }
@@ -1071,10 +1107,47 @@ public struct MenuBarScheduleView: View {
                 iconButton("arrow.up.right.square", help: "Open on thirdspace.london", palette: palette) {
                     if let url = URL(string: "https://www.thirdspace.london/timetable/?location_id=\(model.preferences.clubId)") { openURL(url) }
                 }
+                cliMenuButton(palette: palette)
                 if let onQuit { iconButton("power", help: "Quit Tertia", palette: palette, action: onQuit) }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
+    }
+
+    @ViewBuilder
+    private func cliMenuButton(palette: TertiaPalette) -> some View {
+        let icon = Image(systemName: "terminal").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.pillSurface))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .foregroundStyle(palette.muted)
+        if staticPreview {
+            icon
+        } else {
+            let installLabel = model.cliInstallStatus.isInstalled && !model.cliInstallStatus.isCurrent
+                ? "Update 'tertia' in PATH" : "Install 'tertia' in PATH"
+            Menu {
+                Button {
+                    model.installCLI()
+                } label: {
+                    if model.cliInstallStatus.isCurrent {
+                        Label(installLabel, systemImage: "checkmark")
+                    } else {
+                        Text(installLabel)
+                    }
+                }
+                .disabled(model.cliInstallStatus.isCurrent)
+
+                Button(role: .destructive) {
+                    model.uninstallCLI()
+                } label: {
+                    Text("Remove 'tertia' from PATH")
+                }
+                .disabled(!model.cliInstallStatus.isInstalled)
+            } label: {
+                icon
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Command-line tool")
+        }
     }
 
     private func iconButton(_ icon: String, help: String, palette: TertiaPalette, action: @escaping () -> Void) -> some View {

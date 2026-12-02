@@ -677,7 +677,7 @@ func machOSections(_ data: Data) throws -> [String: Data] {
 }
 
 /// What a 2x `menubar-*-dark` render shows, read from its pixels: icon-button-wide runs on the header's center row
-/// (refresh, theme, open, and Quit: 26 pt each), whether the rightmost one (Quit, which ends 14 pt from the edge) holds a
+/// (refresh, theme, open, CLI menu, and Quit: 28 pt each), whether the rightmost one (Quit, which ends 14 pt from the edge) holds a
 /// glyph that stands out from its own fill, and whether the 8th date pill (364 to 378 pt, clipped by the strip's
 /// padding) is drawn over the canvas.
 struct MenuChrome: Equatable, CustomStringConvertible {
@@ -693,7 +693,7 @@ func menuChrome(_ rep: NSBitmapImageRep) -> MenuChrome {
     guard rep.pixelsWide == 872, rep.pixelsHigh == 1240 else { return MenuChrome(iconButtons: 0, quitGlyph: false, eighthPill: false) }
     let canvas = lum(8, 150), headerRow = 50
     var runs: [ClosedRange<Int>] = [], start: Int?
-    for x in 460..<870 {
+    for x in 380..<870 {
         let drawn = abs(lum(x, headerRow) - canvas) > 4
         if drawn, start == nil { start = x }
         if !drawn, let s = start { runs.append(s...(x - 1)); start = nil }
@@ -768,6 +768,7 @@ struct VerifyCoreTests {
             ("loop10", loop10),
             ("remindersSuite", remindersSuite),
             ("iconSessionAndBannerSuite", iconSessionAndBannerSuite),
+            ("cliInstallerSuite", cliInstallerSuite),
         ]
         for (name, suite) in suites {
             let began = Date()
@@ -3925,7 +3926,7 @@ func loopbackConnect(_ port: Int) -> Int32 {
         // here without Quit fails that check (proving the check would catch a hidden Quit button).
         guard let png = NSBitmapImageRep(data: try Data(contentsOf: rendered.dir.appendingPathComponent("menubar-dark.png"))) else { throw AssertionFailure(description: "FAIL: menubar-dark.png does not decode") }
         let shipped = menuChrome(png)
-        try assertTrue(shipped.iconButtons == 4 && shipped.quitGlyph && shipped.eighthPill, "menubar-dark.png shows 4 header icon buttons, a visible Quit glyph, and an 8th date pill (\(shipped))")
+        try assertTrue(shipped.iconButtons == 5 && shipped.quitGlyph && shipped.eighthPill, "menubar-dark.png shows 5 header icon buttons, a visible Quit glyph, and an 8th date pill (\(shipped))")
         f.vm.themeOverride = .dark
         func renderHere(onQuit: (() -> Void)?) throws -> NSBitmapImageRep {
             let renderer = ImageRenderer(content: MenuBarScheduleView(model: f.vm, onQuit: onQuit, staticPreview: true, previewNow: previewNow)); renderer.scale = 2
@@ -3933,7 +3934,7 @@ func loopbackConnect(_ port: Int) -> Int32 {
             return rep
         }
         let withQuit = menuChrome(try renderHere(onQuit: {})), withoutQuit = menuChrome(try renderHere(onQuit: nil))
-        try assertTrue(withQuit == shipped && withoutQuit.iconButtons == 3 && !(withoutQuit.iconButtons == 4 && withoutQuit.quitGlyph && withoutQuit.eighthPill),
+        try assertTrue(withQuit == shipped && withoutQuit.iconButtons == 4 && !(withoutQuit.iconButtons == 5 && withoutQuit.quitGlyph && withoutQuit.eighthPill),
                        "an in-process render with Quit matches the PNG; without Quit the pixel check fails (\(withQuit) vs \(withoutQuit))")
     }
 
@@ -6184,4 +6185,103 @@ func loopbackConnect(_ port: Int) -> Int32 {
         try assertTrue(vmKeep.bannerMessage == nil && vmKeep.memberSession == memberA && (try kcKeep.readSession()) == memberA,
                        "dismissing a non-credential banner preserves the signed-in session on disk")
     }
+}
+
+@MainActor
+private func cliInstallerSuite(_ ctx: TestContext) async throws {
+    let fm = ctx.fm
+    let root = ctx.scratch("cli-installer")
+    let bin1 = root.appendingPathComponent("bin1", isDirectory: true)
+    let bin2 = root.appendingPathComponent("bin2", isDirectory: true)
+    let helper = root.appendingPathComponent("Tertia.app/Contents/Helpers/tertia")
+    let oldHelper = root.appendingPathComponent("Old/Tertia.app/Contents/Helpers/tertia")
+    try fm.createDirectory(at: bin1, withIntermediateDirectories: true)
+    try fm.createDirectory(at: bin2, withIntermediateDirectories: true)
+    try fm.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createDirectory(at: oldHelper.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helper)
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: oldHelper)
+
+    let installer = CLIInstaller(helperURL: helper, searchDirectories: [bin1, bin2])
+
+    // 1. Empty search dirs report notInstalled
+    try assertEqual(installer.status(), .notInstalled, "empty directories report .notInstalled")
+
+    // 2. Install creates symlink in first writable dir and marks status current
+    let firstInstall = try installer.install()
+    let expectedLink = bin1.appendingPathComponent("tertia")
+    try assertTrue(!firstInstall.replaced && firstInstall.linkURL == expectedLink, "first install creates link in bin1")
+    try assertTrue(installer.status().isInstalled && installer.status().isCurrent, "status reports installed and current")
+    try assertEqual(installer.status().linkURL, expectedLink, "status returns installed linkURL")
+
+    // 3. Re-running install updates in place without adding a duplicate in bin2
+    let reinstall = try installer.install()
+    try assertTrue(reinstall.replaced && reinstall.linkURL == expectedLink && !fm.fileExists(atPath: bin2.appendingPathComponent("tertia").path),
+                   "re-install updates bin1 in place without creating bin2 duplicate")
+
+    // 4. Stale Tertia symlink is detected as not current and updated on install
+    let link2 = bin2.appendingPathComponent("tertia")
+    _ = try installer.uninstall()
+    try fm.createSymbolicLink(atPath: link2.path, withDestinationPath: oldHelper.path)
+    try assertTrue(installer.status().isInstalled && !installer.status().isCurrent && installer.status().linkURL == link2,
+                   "stale Tertia symlink reports isInstalled=true, isCurrent=false")
+    let updated = try installer.install()
+    try assertTrue(updated.replaced && updated.linkURL == link2 && installer.status().isCurrent,
+                   "install updates existing managed location in place to current")
+
+    // 5. Dangling Tertia symlink is detected by status(), replaced by install(), and removed by uninstall()
+    try fm.removeItem(at: oldHelper)
+    try fm.removeItem(at: link2)
+    try fm.createSymbolicLink(atPath: link2.path, withDestinationPath: oldHelper.path)
+    try assertTrue(installer.status().isInstalled && !installer.status().isCurrent, "dangling Tertia symlink is detected by status()")
+    let replacedDangling = try installer.install()
+    try assertTrue(replacedDangling.replaced && installer.status().isCurrent, "install replaces dangling Tertia symlink")
+    let removed = try installer.uninstall()
+    try assertEqual(removed, [link2], "uninstall removes managed symlink")
+    try assertEqual(installer.status(), .notInstalled, "status returns .notInstalled after uninstall")
+
+    // 6. Non-Tertia file or foreign symlink raises nonTertiaFileExists and is left untouched
+    let foreignDir = root.appendingPathComponent("foreign", isDirectory: true)
+    try fm.createDirectory(at: foreignDir, withIntermediateDirectories: true)
+    let foreignFile = foreignDir.appendingPathComponent("tertia")
+    try Data("unrelated".utf8).write(to: foreignFile)
+    do {
+        _ = try installer.install(in: foreignDir)
+        throw AssertionFailure(description: "FAIL: install must not overwrite non-Tertia file")
+    } catch CLIInstallerError.nonTertiaFileExists {}
+    do {
+        _ = try installer.uninstall(in: foreignDir)
+        throw AssertionFailure(description: "FAIL: uninstall must not remove non-Tertia file")
+    } catch CLIInstallerError.nonTertiaFileExists {}
+    try assertEqual(try String(contentsOf: foreignFile, encoding: .utf8), "unrelated", "non-Tertia file stays intact")
+
+    // 7. CLI subcommands install-cli / uninstall-cli and shouldHandle
+    try assertTrue(TertiaCLI.shouldHandle(firstArg: "install-cli") && TertiaCLI.shouldHandle(firstArg: "uninstall-cli"),
+                   "TertiaCLI.shouldHandle accepts install-cli and uninstall-cli")
+    let cliDir = root.appendingPathComponent("cli-bin", isDirectory: true)
+    let cliStore = SharedStateStore(primaryDirectory: ctx.scratch("cli-inst-store"))
+    let installCLI = try await captureOutput {
+        await TertiaCLI.run(args: ["install-cli", "--dir", cliDir.path], store: cliStore, cliInstaller: installer)
+    }
+    try assertTrue(installCLI.code == 0 && installCLI.out.contains("Installed tertia") && fm.fileExists(atPath: cliDir.appendingPathComponent("tertia").path),
+                   "CLI install-cli creates symlink in --dir")
+    let uninstallCLI = try await captureOutput {
+        await TertiaCLI.run(args: ["uninstall-cli", "--dir", cliDir.path], store: cliStore, cliInstaller: installer)
+    }
+    try assertTrue(uninstallCLI.code == 0 && uninstallCLI.out.contains("Removed tertia") && !fm.fileExists(atPath: cliDir.appendingPathComponent("tertia").path),
+                   "CLI uninstall-cli removes symlink from --dir")
+
+    // 8. ScheduleViewModel installCLI() and uninstallCLI() update status and banner cleanly
+    let vmDir = ctx.scratch("vm-cli-inst")
+    try fm.createDirectory(at: vmDir, withIntermediateDirectories: true)
+    let vmSt = SharedStateStore(primaryDirectory: vmDir)
+    let vmKC = KeychainStore.defaultForStore(vmSt, hasStableTeam: false)
+    let vm = ScheduleViewModel(store: vmSt, keychain: vmKC, client: mockPublicClient(store: vmSt), bookingClient: MobileMock().client, cliInstaller: installer)
+    try assertEqual(vm.cliInstallStatus, .notInstalled, "VM starts notInstalled")
+    vm.installCLI()
+    try assertTrue(vm.cliInstallStatus.isCurrent && !vm.bannerIsError && (vm.bannerMessage ?? "").contains("Installed 'tertia'"),
+                   "VM installCLI sets current status and success banner")
+    vm.uninstallCLI()
+    try assertTrue(!vm.cliInstallStatus.isInstalled && !vm.bannerIsError && (vm.bannerMessage ?? "").contains("Removed 'tertia'"),
+                   "VM uninstallCLI clears status and shows removal banner")
 }

@@ -41,6 +41,7 @@ public enum TertiaCLI {
     public static let subcommands: Set<String> = [
         "timetable", "clubs", "set-club", "login", "logout",
         "bookings", "book", "cancel", "reminders", "remind", "unremind",
+        "install-cli", "uninstall-cli",
         "mcp", "help", "--help", "-h", "version", "--version", "-v",
     ]
 
@@ -261,7 +262,8 @@ public enum TertiaCLI {
 
     public static func run(args: [String], store: SharedStateStore = SharedStateStore(), keychain: KeychainStore? = nil,
                            client: PublicTimetableClient? = nil, bookingClient: MobileBookingClient = MobileBookingClient(),
-                           reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {}) async -> Int32 {
+                           reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {},
+                           cliInstaller: CLIInstaller = .live) async -> Int32 {
         let cmd = args.first ?? "help"
         let rest = Array(args.dropFirst())
         let timetableClient = client ?? PublicTimetableClient(store: store)
@@ -293,6 +295,8 @@ public enum TertiaCLI {
             case "reminders": try runReminders(args: rest, store: store)
             case "remind": try await runRemind(args: rest, store: store, keychain: resolvedKeychain, client: timetableClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
             case "unremind": try await runUnremind(args: rest, store: store, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
+            case "install-cli": try runInstallCLI(args: rest, installer: cliInstaller)
+            case "uninstall-cli": try runUninstallCLI(args: rest, installer: cliInstaller)
             case "mcp":
                 try requireNoPositionals(try parseOptions(rest), usage: "usage: tertia mcp")
                 await MCPServer.run(store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
@@ -513,6 +517,31 @@ public enum TertiaCLI {
         if let note = reminderSyncNote(res.syncStatus) { writeStderr("note: \(note)") }
     }
 
+    private static func parseDirectoryFlag(_ args: [String], usage: String) throws -> URL? {
+        let parsed = try parseOptions(args, valueFlags: ["--dir"])
+        try requireNoPositionals(parsed, usage: usage)
+        guard let raw = parsed.values["--dir"] else { return nil }
+        guard !raw.isEmpty else { throw CLIError.usage("Missing value for --dir.") }
+        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    private static func runInstallCLI(args: [String], installer: CLIInstaller) throws {
+        let dir = try parseDirectoryFlag(args, usage: "usage: tertia install-cli [--dir <path>]")
+        let res = try installer.install(in: dir)
+        print("\(res.replaced ? "Updated" : "Installed") tertia at \(res.linkURL.path) -> \(res.targetURL.path)")
+        let binDir = res.linkURL.deletingLastPathComponent()
+        if !CLIInstaller.isDirectoryInPATH(binDir) {
+            writeStderr("note: add \(binDir.path) to PATH to run 'tertia' directly.")
+        }
+    }
+
+    private static func runUninstallCLI(args: [String], installer: CLIInstaller) throws {
+        let dir = try parseDirectoryFlag(args, usage: "usage: tertia uninstall-cli [--dir <path>]")
+        let removed = try installer.uninstall(in: dir)
+        if removed.isEmpty { print("tertia is not installed on PATH.") }
+        else { print("Removed tertia from \(removed.map(\.path).joined(separator: ", "))") }
+    }
+
     public static let usageText = """
     tertia - Third Space timetable, booking CLI & MCP server
 
@@ -528,6 +557,8 @@ public enum TertiaCLI {
       tertia reminders [--json]
       tertia remind <class_id> (--before <5m..48h> | --hours <h> --minutes <m>) [--club <club_id>]
       tertia unremind <class_id> [--before <5m..48h> | --hours <h> --minutes <m>] [--club <club_id>]
+      tertia install-cli [--dir <path>]
+      tertia uninstall-cli [--dir <path>]
       tertia mcp
       tertia version
     """

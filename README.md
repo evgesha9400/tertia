@@ -96,10 +96,12 @@ To add the Desktop Widget:
 2. Search for **Tertia** (or **Tertia Timetable**).
 3. Drag the **Small**, **Medium**, or **Large** widget onto your Desktop or Notification Center.
 
-*(Optional)* Symlink the CLI onto your `PATH`:
+*(Optional)* Add `tertia` to your `PATH` from the menu bar terminal menu (**Install 'tertia' in PATH** / **Remove 'tertia' from PATH**) or via CLI:
 
 ```bash
-ln -sf ~/Applications/Tertia.app/Contents/Helpers/tertia /usr/local/bin/tertia
+~/Applications/Tertia.app/Contents/Helpers/tertia install-cli
+# Or remove it later:
+tertia uninstall-cli
 ```
 
 ---

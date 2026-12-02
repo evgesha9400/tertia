@@ -92,6 +92,17 @@ struct TertiaMainApp: App {
             Image(nsImage: makeTertiaMenuBarImage(pointSize: 17)).accessibilityLabel("Tertia Timetable")
         }
         .menuBarExtraStyle(.window)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                let status = appDelegate.model.cliInstallStatus
+                let installLabel = status.isInstalled && !status.isCurrent
+                    ? "Update 'tertia' in PATH" : "Install 'tertia' in PATH"
+                Button(installLabel) { appDelegate.model.installCLI() }
+                    .disabled(status.isCurrent)
+                Button("Remove 'tertia' from PATH") { appDelegate.model.uninstallCLI() }
+                    .disabled(!status.isInstalled)
+            }
+        }
     }
 }
 

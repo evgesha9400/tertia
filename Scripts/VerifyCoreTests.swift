@@ -769,6 +769,7 @@ struct VerifyCoreTests {
             ("remindersSuite", remindersSuite),
             ("iconSessionAndBannerSuite", iconSessionAndBannerSuite),
             ("cliInstallerSuite", cliInstallerSuite),
+            ("calendarSyncSuite", calendarSyncSuite),
         ]
         for (name, suite) in suites {
             let began = Date()
@@ -6284,4 +6285,185 @@ private func cliInstallerSuite(_ ctx: TestContext) async throws {
     vm.uninstallCLI()
     try assertTrue(!vm.cliInstallStatus.isInstalled && !vm.bannerIsError && (vm.bannerMessage ?? "").contains("Removed 'tertia'"),
                    "VM uninstallCLI clears status and shows removal banner")
+}
+
+@MainActor
+private func calendarSyncSuite(_ ctx: TestContext) async throws {
+    final class MockCalendarSync: BookingCalendarSyncing, @unchecked Sendable {
+        let access = Locked<CalendarAccessState>(.authorized)
+        let calendars = Locked<[CalendarOption]>([
+            CalendarOption(id: "cal-default", title: "Calendar", sourceTitle: "iCloud", isDefault: true),
+            CalendarOption(id: "cal-work", title: "Gym", sourceTitle: "Google", isDefault: false),
+        ])
+        let synced = Locked<[(payload: CalendarBookingPayload, ownerKey: String, calendarId: String?, requested: Bool)]>([])
+        let removed = Locked<[(classId: Int, ownerKey: String, startAt: Date?, requested: Bool)]>([])
+        let syncOutcome = Locked<CalendarSyncResult>(.added(calendarTitle: "Calendar"))
+        let removeOutcome = Locked<CalendarSyncResult>(.removed(count: 1))
+        let requestCalls = Locked(0)
+
+        func accessState() -> CalendarAccessState { access.value }
+        func requestAccess() async -> CalendarAccessState { requestCalls.mutate { $0 += 1 }; return access.value }
+        func availableCalendars() -> [CalendarOption] { access.value == .authorized ? calendars.value : [] }
+
+        func syncBookedClass(_ payload: CalendarBookingPayload, ownerKey: String, calendarIdentifier: String?, requestPermission: Bool, store: SharedStateStore) async -> CalendarSyncResult {
+            synced.mutate { $0.append((payload, ownerKey, calendarIdentifier, requestPermission)) }
+            let out = syncOutcome.value
+            if case .added = out {
+                try? store.upsertCalendarEventRecord(CalendarEventRecord(
+                    ownerKey: ownerKey, classId: payload.classId, clubId: payload.clubId, clubName: payload.clubName,
+                    title: payload.title, trainer: payload.trainer, startAt: payload.startAt, endAt: payload.endAt,
+                    eventIdentifier: "ev-\(payload.classId)", externalIdentifier: nil, calendarIdentifier: calendarIdentifier ?? "cal-default"
+                ))
+            }
+            return out
+        }
+
+        func removeCancelledClass(classId: Int, ownerKey: String, startAt: Date?, requestPermission: Bool, store: SharedStateStore) async -> CalendarSyncResult {
+            removed.mutate { $0.append((classId, ownerKey, startAt, requestPermission)) }
+            _ = try? store.removeCalendarEventRecord(classId: classId, ownerKey: ownerKey)
+            return removeOutcome.value
+        }
+    }
+
+    // 1. All 17 Third Space clubs have verified addresses & London bounds
+    try assertEqual(Club.defaultClubs.count, 17, "default club catalog still has 17 clubs")
+    for club in Club.defaultClubs {
+        guard let loc = ClubLocations.lookup(clubId: club.id, clubName: club.name) else {
+            throw AssertionFailure(description: "FAIL: missing ClubLocations entry for \(club.name) (\(club.id))")
+        }
+        try assertTrue(!loc.address.isEmpty && (51.3...51.7).contains(loc.latitude) && (-0.4...0.1).contains(loc.longitude),
+                       "valid London location for \(club.name): \(loc)")
+        try assertTrue(ClubLocations.formattedLocation(clubId: club.id, clubName: club.name).contains(loc.address),
+                       "formattedLocation includes street address for \(club.name)")
+    }
+
+    // 2. CalendarBookingPayload matches Third Space baseline + structured upgrades
+    let openStart = Date().addingTimeInterval(10 * 3600)
+    let fDate = LondonCalendar.londonTodayIso(now: openStart)
+    let fTime = LondonCalendar.formatSyncTime(openStart)
+    let yinSession = ClassSession(id: 2265771, date: fDate, startTime: fTime, endTime: "", durationMinutes: 55, title: "Yin Yoga", trainer: "Jenny Haynes", clubName: "Canary Wharf")
+    guard let payload = CalendarBookingPayload.make(session: yinSession, clubId: 39, clubName: "Canary Wharf") else {
+        throw AssertionFailure(description: "FAIL: expected valid CalendarBookingPayload")
+    }
+    try assertEqual(payload.eventTitle, "Yin Yoga with Jenny Haynes", "event title follows Third Space '<Title> with <Trainer>' pattern")
+    try assertEqual(Int(payload.endAt.timeIntervalSince(payload.startAt)), 55 * 60, "duration determines exact endAt")
+    try assertEqual(payload.location, "Third Space Canary Wharf, 16-19 Canada Square, London E14 5ER", "location pairs club and address")
+    try assertTrue(payload.notes.contains("You've been booked into Yin Yoga with Jenny Haynes at Canary Wharf.")
+                   && payload.notes.contains("Club: Third Space Canary Wharf")
+                   && payload.notes.contains("Instructor: Jenny Haynes")
+                   && payload.notes.contains("Duration: 55 min")
+                   && payload.notes.contains("Free cancel until ")
+                   && payload.notes.contains("Tertia Booking: 2265771")
+                   && payload.url?.absoluteString == "https://www.thirdspace.london/timetable/?location_id=39",
+                   "notes and URL contain full structured details and booking marker")
+    let soloSession = ClassSession(id: 2265772, date: fDate, startTime: fTime, endTime: "", durationMinutes: 45, title: "Open Gym", trainer: "  ", clubName: "Soho")
+    let soloPayload = CalendarBookingPayload.make(session: soloSession, clubId: 52, clubName: "Soho")!
+    try assertTrue(soloPayload.eventTitle == "Open Gym" && !soloPayload.notes.contains("Instructor:"), "blank trainer omits 'with' and Instructor line")
+
+    // 3. Legacy TertiaPreferences backward compatibility
+    let legacyPrefs = try JSONDecoder().decode(TertiaPreferences.self, from: Data("{\"clubId\":39,\"clubName\":\"Canary Wharf\",\"clubShortCode\":\"CANARY\",\"searchQuery\":\"\",\"period\":\"all\"}".utf8))
+    try assertTrue(legacyPrefs.calendarSyncEnabled && legacyPrefs.calendarIdentifier == nil, "legacy preferences default to calendarSyncEnabled=true")
+
+    // 4. SharedStateStore calendar-events.json persistence, isolation & zero widget mirror
+    let fm = ctx.fm
+    let stDir = ctx.scratch("cal-store"), stMirror = ctx.scratch("cal-mirror")
+    try fm.createDirectory(at: stDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: stMirror, withIntermediateDirectories: true)
+    let st = SharedStateStore(primaryDirectory: stDir, mirrorDirectory: stMirror)
+    let rec = CalendarEventRecord(ownerKey: "owner-a", classId: 2265771, clubId: 39, clubName: "Canary Wharf", title: "Yin Yoga", trainer: "Jenny Haynes",
+                                  startAt: payload.startAt, endAt: payload.endAt, eventIdentifier: "ek-1", externalIdentifier: "ext-1", calendarIdentifier: "cal-1", createdAt: payload.startAt)
+    try st.upsertCalendarEventRecord(rec, now: payload.startAt)
+    try assertEqual(st.loadCalendarEventRecords(ownerKey: "owner-a", now: payload.startAt), [rec], "saved record reloads for owner-a")
+    try assertEqual(st.loadCalendarEventRecords(ownerKey: "owner-b", now: payload.startAt), [], "records stay isolated per ownerKey")
+    try assertTrue(!fm.fileExists(atPath: stMirror.appendingPathComponent("calendar-events.json").path), "calendar-events.json is never copied to widget mirror")
+    _ = try st.removeCalendarEventRecord(classId: 2265771, ownerKey: "owner-a", now: payload.startAt)
+    try assertEqual(st.loadCalendarEventRecords(ownerKey: "owner-a", now: payload.startAt), [], "removed record is deleted")
+
+    // 5. ScheduleViewModel book -> add, cancel -> remove, disabled toggle, and permissionDenied flow
+    do {
+        let dir = ctx.scratch("cal-vm"), kc = ctx.keychain("cal-vm")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let vmStore = SharedStateStore(primaryDirectory: dir)
+        let rowBooked = ClassSession(id: 6101, date: fDate, startTime: fTime, endTime: "", durationMinutes: 55, title: "Yin Yoga", trainer: "Jenny Haynes", clubName: "Canary Wharf")
+        try vmStore.seedSnapshot(clubSnapshot([fDate: [rowBooked]], clubId: 39))
+        let mockAPI = MobileMock()
+        try loginSeed(vmStore, memberA, kc, [])
+        let calSync = MockCalendarSync()
+        let calSettingsOpened = Locked(0)
+        let vm = ScheduleViewModel(store: vmStore, keychain: kc, client: mockPublicClient(store: vmStore), bookingClient: mockAPI.client,
+                                   calendarSync: calSync, openCalendarSettings: { calSettingsOpened.mutate { $0 += 1 } })
+        vm.nowOverride = openStart.addingTimeInterval(-6 * 3600)
+        vm.selectedDate = fDate
+        vm.selectCalendar(identifier: "cal-work")
+        try assertTrue(vm.calendarAccessState == .authorized && vm.availableCalendars.count == 2, "VM loads calendar access state and calendars")
+
+        // Book -> adds to calendar
+        mockAPI.bookings.value[memberA.token] = classesJSON([(6101, isoUTC(openStart))])
+        if let bookAction = vm.classAction(for: rowBooked, now: vm.nowOverride!) {
+            await bookAction()
+        } else { throw AssertionFailure(description: "FAIL: expected book action for 6101") }
+        try assertTrue(calSync.synced.value.count == 1 && calSync.synced.value[0].requested == true
+                       && calSync.synced.value[0].calendarId == "cal-work"
+                       && !vm.bannerIsError && (vm.bannerMessage ?? "").contains("Added to Calendar"),
+                       "booking adds class event to selected calendar with requestPermission=true")
+        try assertEqual(vmStore.loadCalendarEventRecords(ownerKey: memberA.ownerKey!).count, 1, "event record persisted after book")
+
+        // Cancel -> removes from calendar
+        mockAPI.bookings.value[memberA.token] = classesJSON([])
+        if let cancelAction = vm.classAction(for: rowBooked, now: vm.nowOverride!) {
+            await cancelAction()
+        } else { throw AssertionFailure(description: "FAIL: expected cancel action for 6101") }
+        try assertTrue(calSync.removed.value.count == 1 && calSync.removed.value[0].classId == 6101
+                       && calSync.removed.value[0].requested == false
+                       && (vm.bannerMessage ?? "").contains("Removed from Calendar"),
+                       "cancelling removes event and shows banner confirmation")
+        try assertEqual(vmStore.loadCalendarEventRecords(ownerKey: memberA.ownerKey!).count, 0, "event record cleared after cancel")
+
+        // Disable toggle skips add on book, but cancel still removes pre-existing event
+        vm.setCalendarSyncEnabled(false)
+        mockAPI.bookings.value[memberA.token] = classesJSON([(6101, isoUTC(openStart))])
+        await vm.classAction(for: rowBooked, now: vm.nowOverride!)!()
+        try assertEqual(calSync.synced.value.count, 1, "calendar sync skipped on book when disabled")
+        mockAPI.bookings.value[memberA.token] = classesJSON([])
+        await vm.classAction(for: rowBooked, now: vm.nowOverride!)!()
+        try assertEqual(calSync.removed.value.count, 2, "cancel still attempts removal when disabled")
+
+        // Permission denied exposes System Settings button without failing booking
+        vm.setCalendarSyncEnabled(true)
+        calSync.access.value = .denied
+        calSync.syncOutcome.value = .permissionDenied
+        mockAPI.bookings.value[memberA.token] = classesJSON([(6101, isoUTC(openStart))])
+        await vm.classAction(for: rowBooked, now: vm.nowOverride!)!()
+        try assertTrue(!vm.bannerIsError && vm.bannerShowsCalendarSettings && (vm.bannerMessage ?? "").contains("Booked "),
+                       "denied calendar permission preserves booking success and shows Calendar Settings button")
+        vm.openCalendarSettingsScreen()
+        try assertEqual(calSettingsOpened.value, 1, "openCalendarSettingsScreen invokes handler")
+    }
+
+    // 6. CLI & MCP book / cancel invoke calendarSync with requestPermission=false
+    do {
+        let dir = ctx.scratch("cal-cli"), kc = ctx.keychain("cal-cli")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cliStore = SharedStateStore(primaryDirectory: dir)
+        let rowCLI = ClassSession(id: 6201, date: fDate, startTime: fTime, endTime: "", durationMinutes: 45, title: "Pilates", trainer: "Coach", clubName: "Canary Wharf")
+        try cliStore.seedSnapshot(clubSnapshot([fDate: [rowCLI]], clubId: 39))
+        let mockAPI = MobileMock()
+        try loginSeed(cliStore, memberA, kc, [])
+        let calSync = MockCalendarSync()
+        let nowFrozen = openStart.addingTimeInterval(-6 * 3600)
+
+        mockAPI.bookings.value[memberA.token] = classesJSON([(6201, isoUTC(openStart))])
+        let cliBook = try await TertiaCLI.performMutation(classId: 6201, isCancel: false, late: false, store: cliStore, keychain: kc, client: mockPublicClient(store: cliStore), bookingClient: mockAPI.client, nowProvider: { nowFrozen }, calendarSync: calSync)
+        try assertTrue(cliBook.contains("Added to Calendar") && calSync.synced.value.last?.requested == false, "CLI book adds to calendar without GUI prompt")
+
+        mockAPI.bookings.value[memberA.token] = classesJSON([])
+        let mcpCancel = await MCPServer.handleLine("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"cancel_booking\",\"arguments\":{\"class_id\":6201}}}", store: cliStore, keychain: kc, client: mockPublicClient(store: cliStore), bookingClient: mockAPI.client, calendarSync: calSync) ?? ""
+        try assertTrue(mcpCancel.contains("Removed from Calendar") && calSync.removed.value.last?.classId == 6201, "MCP cancel_booking removes event cleanly")
+    }
+
+    // 7. Packaging App-Info.plist carries required macOS Calendar usage descriptions
+    let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let plistText = try String(contentsOf: repoRoot.appendingPathComponent("Packaging/App-Info.plist"), encoding: .utf8)
+    try assertTrue(plistText.contains("NSCalendarsFullAccessUsageDescription") && plistText.contains("NSCalendarsUsageDescription"),
+                   "App-Info.plist declares Calendar usage descriptions")
 }

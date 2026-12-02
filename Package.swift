@@ -42,6 +42,8 @@ let package = Package(
                 .linkedFramework("WidgetKit"),
                 .linkedFramework("Security"),
                 .linkedFramework("UserNotifications"),
+                .linkedFramework("EventKit"),
+                .linkedFramework("CoreLocation"),
             ]
         ),
         .executableTarget(

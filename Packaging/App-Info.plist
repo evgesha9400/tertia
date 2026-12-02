@@ -28,6 +28,10 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Tertia adds booked Third Space classes to your calendar and removes them when you cancel.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Tertia adds booked Third Space classes to your calendar and removes them when you cancel.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

@@ -173,13 +173,14 @@ public enum TertiaCLI {
     /// `nowProvider` is read there), the mutation
     /// runs, and partial outcomes are reported. When a failed mutation changed the cached bookings on disk (a dispatch
     /// invalidated them), observers are notified, so no surface keeps stale booking buttons or badges.
-    public static func performMutation(classId: Int, isCancel: Bool, late: Bool, store: SharedStateStore, keychain: KeychainStore, client: PublicTimetableClient, bookingClient: MobileBookingClient, onStateChanged: @Sendable () -> Void = {}, nowProvider: @escaping @Sendable () -> Date = { Date() }) async throws -> String {
+    public static func performMutation(classId: Int, isCancel: Bool, late: Bool, store: SharedStateStore, keychain: KeychainStore, client: PublicTimetableClient, bookingClient: MobileBookingClient, onStateChanged: @Sendable () -> Void = {}, nowProvider: @escaping @Sendable () -> Date = { Date() }, calendarSync: (any BookingCalendarSyncing)? = nil) async throws -> String {
         try await performAuthenticated(store: store, keychain: keychain, onStateChanged: onStateChanged) { session in
             let entitled = Set(session.entitledClubs(from: store.publicClubCatalog()).map(\.id))
             if !isCancel, store.lookupEntitledClass(classId, clubIds: entitled) == .missing {
                 _ = try? await client.fetchSchedule(clubId: store.loadPreferences().clubId, date: LondonCalendar.londonTodayIso(now: nowProvider()), forceRefresh: false)
             }
             let before = store.loadBookings(for: session)
+            let cancelStart = isCancel ? resolveCancelStart(classId: classId, bookings: before, store: store, entitledClubIds: entitled) : nil
             let outcome: MobileBookingClient.MutationOutcome
             do {
                 outcome = try await bookingClient.mutateAndSync(classId: classId, isCancel: isCancel, session: session, store: store, keychain: keychain) { live, bookings, store in
@@ -193,7 +194,48 @@ public enum TertiaCLI {
                 throw error
             }
             onStateChanged()
-            return mutationMessage(outcome, verb: isCancel ? "Cancelled" : "Booked", classId: classId)
+            let calNote = await syncCalendarAfterCLIMutation(
+                isCancel: isCancel, classId: classId, ownerKey: session.ownerKey ?? "", cancelStart: cancelStart,
+                entitledClubIds: entitled, outcome: outcome, store: store, calendarSync: calendarSync
+            )
+            return mutationMessage(outcome, verb: isCancel ? "Cancelled" : "Booked", classId: classId) + (calNote ?? "")
+        }
+    }
+
+    private static func resolveCancelStart(classId: Int, bookings: BookingsSnapshot?, store: SharedStateStore, entitledClubIds: Set<Int>) -> Date? {
+        if let bookings, case .resolved(.exact(let d)) = bookings.activeStart(classId: classId) { return d }
+        if case .unique(let row, _) = store.lookupEntitledClass(classId, clubIds: entitledClubIds),
+           case .exact(let d) = LondonCalendar.resolveLondonWallTime(dateIso: row.date, hhmm: row.startTime) { return d }
+        return nil
+    }
+
+    private static func syncCalendarAfterCLIMutation(isCancel: Bool, classId: Int, ownerKey: String, cancelStart: Date?,
+                                                     entitledClubIds: Set<Int>, outcome: MobileBookingClient.MutationOutcome,
+                                                     store: SharedStateStore, calendarSync: (any BookingCalendarSyncing)?) async -> String? {
+        guard let calendarSync, !ownerKey.isEmpty else { return nil }
+        if isCancel {
+            switch await calendarSync.removeCancelledClass(classId: classId, ownerKey: ownerKey, startAt: cancelStart, requestPermission: false, store: store) {
+            case .removed(let n) where n > 0: return " Removed from Calendar."
+            case .permissionPending: return " Calendar access not granted yet; open Tertia to remove the event."
+            case .permissionDenied: return " Calendar access denied in System Settings."
+            default: return nil
+            }
+        }
+        guard store.loadPreferences().calendarSyncEnabled else { return nil }
+        let lookup = store.lookupEntitledClass(classId, clubIds: entitledClubIds)
+        let (session, clubId): (ClassSession?, Int?) = { if case .unique(let s, let cid) = lookup { return (s, cid) }; return (nil, nil) }()
+        let syncedBooking: MemberBooking? = if case .synced(let snap, _) = outcome { snap.bookings.first { $0.id == classId } } else { nil }
+        let payload: CalendarBookingPayload? = if let session {
+            CalendarBookingPayload.make(session: session, clubId: clubId ?? 0, clubName: store.clubNamesById()[clubId ?? 0] ?? session.clubName)
+        } else if let syncedBooking {
+            CalendarBookingPayload.make(booking: syncedBooking, clubId: nil, session: nil)
+        } else { nil }
+        guard let payload else { return nil }
+        switch await calendarSync.syncBookedClass(payload, ownerKey: ownerKey, calendarIdentifier: store.loadPreferences().calendarIdentifier, requestPermission: false, store: store) {
+        case .added(let name), .updated(let name): return " Added to Calendar (\(name))."
+        case .permissionPending: return " Calendar access not yet granted; open Tertia to enable."
+        case .permissionDenied: return " Calendar access denied in System Settings."
+        default: return nil
         }
     }
 
@@ -263,7 +305,7 @@ public enum TertiaCLI {
     public static func run(args: [String], store: SharedStateStore = SharedStateStore(), keychain: KeychainStore? = nil,
                            client: PublicTimetableClient? = nil, bookingClient: MobileBookingClient = MobileBookingClient(),
                            reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {},
-                           cliInstaller: CLIInstaller = .live) async -> Int32 {
+                           cliInstaller: CLIInstaller = .live, calendarSync: (any BookingCalendarSyncing)? = nil) async -> Int32 {
         let cmd = args.first ?? "help"
         let rest = Array(args.dropFirst())
         let timetableClient = client ?? PublicTimetableClient(store: store)
@@ -291,7 +333,7 @@ public enum TertiaCLI {
                 let isCancel = cmd == "cancel"
                 let parsed = try parseOptions(rest, boolFlags: isCancel ? ["--late"] : [])
                 let classId = try singlePositiveInt(parsed, usage: "usage: tertia \(cmd) <class_id>\(isCancel ? " [--late]" : "")")
-                print(try await performMutation(classId: classId, isCancel: isCancel, late: parsed.flags.contains("--late"), store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, onStateChanged: onStateChanged))
+                print(try await performMutation(classId: classId, isCancel: isCancel, late: parsed.flags.contains("--late"), store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, onStateChanged: onStateChanged, calendarSync: calendarSync))
             case "reminders": try runReminders(args: rest, store: store)
             case "remind": try await runRemind(args: rest, store: store, keychain: resolvedKeychain, client: timetableClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
             case "unremind": try await runUnremind(args: rest, store: store, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
@@ -299,7 +341,7 @@ public enum TertiaCLI {
             case "uninstall-cli": try runUninstallCLI(args: rest, installer: cliInstaller)
             case "mcp":
                 try requireNoPositionals(try parseOptions(rest), usage: "usage: tertia mcp")
-                await MCPServer.run(store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
+                await MCPServer.run(store: store, keychain: resolvedKeychain, client: timetableClient, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged, calendarSync: calendarSync)
             default:
                 writeStderr("error: unknown command '\(cmd)'\n\(usageText)")
                 return 1

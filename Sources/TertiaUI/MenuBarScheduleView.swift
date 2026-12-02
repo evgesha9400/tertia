@@ -30,6 +30,9 @@ public final class ScheduleViewModel: ObservableObject {
     @Published public var notificationsDenied = false
     @Published public var bannerShowsNotificationSettings = false
     @Published public var cliInstallStatus: CLIInstallStatus = .notInstalled
+    @Published public var availableCalendars: [CalendarOption] = []
+    @Published public var calendarAccessState: CalendarAccessState = .notDetermined
+    @Published public var bannerShowsCalendarSettings = false
     /// Fixed clock for previews and tests; `nil` means booking checks use the time of the click.
     public var nowOverride: Date?
 
@@ -44,6 +47,8 @@ public final class ScheduleViewModel: ObservableObject {
     private let reminderScheduler: (any ReminderScheduler)?
     private let openNotificationSettingsHandler: (@MainActor () -> Void)?
     private let cliInstaller: CLIInstaller
+    private let calendarSync: (any BookingCalendarSyncing)?
+    private let openCalendarSettingsHandler: (@MainActor () -> Void)?
     private let onStateChanged: (@Sendable () -> Void)?
     /// Bumped by every `load`; only the newest load may write `snapshot`, `errorMessage`, or `isLoading`.
     private var loadGeneration: UInt64 = 0
@@ -74,7 +79,8 @@ public final class ScheduleViewModel: ObservableObject {
     public init(store: SharedStateStore = SharedStateStore(), keychain: KeychainStore? = nil, client: PublicTimetableClient? = nil,
                 bookingClient: MobileBookingClient = MobileBookingClient(), reminderScheduler: (any ReminderScheduler)? = nil,
                 onStateChanged: (@Sendable () -> Void)? = nil, openNotificationSettings: (@MainActor () -> Void)? = nil,
-                cliInstaller: CLIInstaller = .live) {
+                cliInstaller: CLIInstaller = .live, calendarSync: (any BookingCalendarSyncing)? = nil,
+                openCalendarSettings: (@MainActor () -> Void)? = nil) {
         self.store = store
         self.keychain = keychain ?? KeychainStore.defaultForStore(store)
         self.client = client ?? PublicTimetableClient(store: store)
@@ -82,9 +88,12 @@ public final class ScheduleViewModel: ObservableObject {
         self.reminderScheduler = reminderScheduler
         self.openNotificationSettingsHandler = openNotificationSettings
         self.cliInstaller = cliInstaller
+        self.calendarSync = calendarSync
+        self.openCalendarSettingsHandler = openCalendarSettings
         self.onStateChanged = onStateChanged
         reloadLocalState(autoLoad: false)
         refreshCLIStatus()
+        refreshCalendarState()
     }
 
     /// Sign-in and class actions own the account state while they run; a public timetable load does not.
@@ -102,6 +111,7 @@ public final class ScheduleViewModel: ObservableObject {
     /// one `load(forceRefresh: false)` right after (one public request on a cold cache, never two).
     public func handleAppear() {
         refreshCLIStatus()
+        refreshCalendarState()
         guard !isAccountBusy else { hasPendingDiskSync = true; return }
         hasPendingDiskSync = false
         reloadLocalState(autoLoad: false)
@@ -552,6 +562,13 @@ public final class ScheduleViewModel: ObservableObject {
                 reloadLocalState(); showBanner(Self.staleIntentMessage, isError: true); return
             } catch { showBanner(error.localizedDescription, isError: true); return }
         }
+        let bookedRow = expectedCancel ? nil : liveClassRow(classId)
+        let bookedClubId = preferences.clubId, bookedClubName = preferences.clubName
+        let cancelStart: Date? = if expectedCancel {
+            if case .resolved(.exact(let d))? = bookings?.activeStart(classId: classId) { d }
+            else if let r = liveClassRow(classId), case .exact(let d) = LondonCalendar.resolveLondonWallTime(dateIso: r.date, hhmm: r.startTime) { d }
+            else { nil }
+        } else { nil }
         clearLateConfirm()
         busyClassId = classId
         bookingsGeneration &+= 1
@@ -578,11 +595,18 @@ public final class ScheduleViewModel: ObservableObject {
             }
             guard isShown(member) else { return }
             let done = expectedCancel ? "Cancelled \(bookedTitle ?? title)" : "Booked \(title) at \(startTime)"
+            let baseMessage: String
+            let baseIsError: Bool
             switch outcome {
             case .synced(let snap, let mirrorError):
                 bookings = snap
-                if let mirrorError { showBanner("\(done), but updating the widget copy failed: \(mirrorError.localizedDescription)", isError: true) }
-                else { showBanner(done, isError: false) }
+                if let mirrorError {
+                    baseMessage = "\(done), but updating the widget copy failed: \(mirrorError.localizedDescription)"
+                    baseIsError = true
+                } else {
+                    baseMessage = done
+                    baseIsError = false
+                }
             case .acceptedRefreshFailed(let error, let followUp):
                 let detail: String
                 switch followUp {
@@ -592,8 +616,15 @@ public final class ScheduleViewModel: ObservableObject {
                     else { bookings = nil } // actions stay disabled until a Refresh succeeds
                     detail = cleanup.summary
                 }
-                showBanner("\(done), but refreshing bookings failed: \(error.localizedDescription) \(detail)".trimmingCharacters(in: .whitespaces), isError: true)
+                baseMessage = "\(done), but refreshing bookings failed: \(error.localizedDescription) \(detail)".trimmingCharacters(in: .whitespaces)
+                baseIsError = true
             }
+            let cal = await syncCalendarAfterClassAction(
+                expectedCancel: expectedCancel, classId: classId, member: member,
+                bookedRow: bookedRow, bookedClubId: bookedClubId, bookedClubName: bookedClubName, cancelStart: cancelStart
+            )
+            showBanner("\(baseMessage)\(cal.suffix ?? "")", isError: baseIsError)
+            if cal.promptSettings { bannerShowsCalendarSettings = true }
             onStateChanged?()
         } catch let denied as BookingDenied where denied.message == Self.staleIntentMessage {
             reloadLocalState(); showBanner(Self.staleIntentMessage, isError: true)
@@ -896,9 +927,81 @@ public final class ScheduleViewModel: ObservableObject {
         }
     }
 
+    public static let calendarSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!
+
+    public func openCalendarSettingsScreen() {
+        if let openCalendarSettingsHandler {
+            openCalendarSettingsHandler()
+            return
+        }
+        _ = NSWorkspace.shared.open(Self.calendarSettingsURL)
+    }
+
+    public func refreshCalendarState() {
+        guard let calendarSync else {
+            calendarAccessState = .unavailable
+            availableCalendars = []
+            return
+        }
+        let state = calendarSync.accessState()
+        calendarAccessState = state
+        availableCalendars = state == .authorized ? calendarSync.availableCalendars() : []
+        if state == .authorized && bannerShowsCalendarSettings {
+            bannerShowsCalendarSettings = false
+            bannerMessage = nil
+        }
+    }
+
+    public func setCalendarSyncEnabled(_ enabled: Bool) {
+        updatePrefs { $0.calendarSyncEnabled = enabled }
+        refreshCalendarState()
+    }
+
+    public func selectCalendar(identifier: String?) {
+        updatePrefs { $0.calendarIdentifier = identifier }
+    }
+
+    public func connectCalendarAccess() async {
+        guard let calendarSync else { return }
+        let state = await calendarSync.requestAccess()
+        refreshCalendarState()
+        if state == .denied {
+            showBanner("Calendar access is denied. Enable Calendars for Tertia in System Settings.", isError: true)
+            bannerShowsCalendarSettings = true
+        }
+    }
+
+    private func syncCalendarAfterClassAction(expectedCancel: Bool, classId: Int, member: MemberSession,
+                                              bookedRow: ClassSession?, bookedClubId: Int, bookedClubName: String,
+                                              cancelStart: Date?) async -> (suffix: String?, promptSettings: Bool) {
+        guard let calendarSync, let ownerKey = member.ownerKey else { return (nil, false) }
+        if expectedCancel {
+            let result = await calendarSync.removeCancelledClass(classId: classId, ownerKey: ownerKey, startAt: cancelStart, requestPermission: false, store: store)
+            refreshCalendarState()
+            if case .removed(let n) = result, n > 0 { return (" · Removed from Calendar", false) }
+            return (nil, false)
+        }
+        guard preferences.calendarSyncEnabled else { return (nil, false) }
+        let syncedRow = bookings?.bookings.first { $0.id == classId }
+        let payload: CalendarBookingPayload? = if let bookedRow {
+            CalendarBookingPayload.make(session: bookedRow, clubId: bookedClubId, clubName: bookedClubName)
+        } else if let syncedRow {
+            CalendarBookingPayload.make(booking: syncedRow, clubId: bookedClubId, session: nil)
+        } else { nil }
+        guard let payload else { return (nil, false) }
+        let result = await calendarSync.syncBookedClass(payload, ownerKey: ownerKey, calendarIdentifier: preferences.calendarIdentifier, requestPermission: true, store: store)
+        refreshCalendarState()
+        switch result {
+        case .added, .updated: return (" · Added to Calendar", false)
+        case .permissionDenied: return (" · Enable Calendars in System Settings.", true)
+        default: return (nil, false)
+        }
+    }
+
     private func showBanner(_ message: String, isError: Bool) {
         bannerClearsUnreadableCredential = false
         bannerShowsNotificationSettings = false
+        bannerShowsCalendarSettings = false
         bannerMessage = message
         bannerIsError = isError
     }
@@ -907,6 +1010,7 @@ public final class ScheduleViewModel: ObservableObject {
         let shouldClear = bannerClearsUnreadableCredential
         bannerClearsUnreadableCredential = false
         bannerShowsNotificationSettings = false
+        bannerShowsCalendarSettings = false
         bannerMessage = nil
         clearLateConfirm()
         guard shouldClear, !isAccountBusy else { return }
@@ -1039,6 +1143,7 @@ public struct MenuBarScheduleView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !staticPreview else { return }
             model.refreshCLIStatus()
+            model.refreshCalendarState()
             Task { await model.reconcileReminders(requestPermission: false) }
         }
     }
@@ -1107,7 +1212,7 @@ public struct MenuBarScheduleView: View {
                 iconButton("arrow.up.right.square", help: "Open on thirdspace.london", palette: palette) {
                     if let url = URL(string: "https://www.thirdspace.london/timetable/?location_id=\(model.preferences.clubId)") { openURL(url) }
                 }
-                cliMenuButton(palette: palette)
+                settingsMenuButton(palette: palette)
                 if let onQuit { iconButton("power", help: "Quit Tertia", palette: palette, action: onQuit) }
             }
         }
@@ -1115,8 +1220,8 @@ public struct MenuBarScheduleView: View {
     }
 
     @ViewBuilder
-    private func cliMenuButton(palette: TertiaPalette) -> some View {
-        let icon = Image(systemName: "terminal").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
+    private func settingsMenuButton(palette: TertiaPalette) -> some View {
+        let icon = Image(systemName: "gearshape").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.pillSurface))
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .foregroundStyle(palette.muted)
@@ -1126,6 +1231,51 @@ public struct MenuBarScheduleView: View {
             let installLabel = model.cliInstallStatus.isInstalled && !model.cliInstallStatus.isCurrent
                 ? "Update 'tertia' in PATH" : "Install 'tertia' in PATH"
             Menu {
+                Button {
+                    model.setCalendarSyncEnabled(!model.preferences.calendarSyncEnabled)
+                } label: {
+                    if model.preferences.calendarSyncEnabled {
+                        Label("Add Bookings to Calendar", systemImage: "checkmark")
+                    } else {
+                        Text("Add Bookings to Calendar")
+                    }
+                }
+
+                if model.preferences.calendarSyncEnabled {
+                    if model.calendarAccessState == .authorized {
+                        Menu("Calendar") {
+                            Button {
+                                model.selectCalendar(identifier: nil)
+                            } label: {
+                                if model.preferences.calendarIdentifier == nil {
+                                    Label("System Default", systemImage: "checkmark")
+                                } else {
+                                    Text("System Default")
+                                }
+                            }
+                            if !model.availableCalendars.isEmpty { Divider() }
+                            ForEach(model.availableCalendars) { cal in
+                                Button {
+                                    model.selectCalendar(identifier: cal.id)
+                                } label: {
+                                    let text = "\(cal.title) (\(cal.sourceTitle))"
+                                    if model.preferences.calendarIdentifier == cal.id {
+                                        Label(text, systemImage: "checkmark")
+                                    } else {
+                                        Text(text)
+                                    }
+                                }
+                            }
+                        }
+                    } else if model.calendarAccessState == .notDetermined {
+                        Button("Connect Calendar...") { Task { await model.connectCalendarAccess() } }
+                    } else if model.calendarAccessState == .denied {
+                        Button("Open Calendar Settings...") { model.openCalendarSettingsScreen() }
+                    }
+                }
+
+                Divider()
+
                 Button {
                     model.installCLI()
                 } label: {
@@ -1146,7 +1296,7 @@ public struct MenuBarScheduleView: View {
             } label: {
                 icon
             }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Command-line tool")
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Settings & CLI")
         }
     }
 
@@ -1209,8 +1359,11 @@ public struct MenuBarScheduleView: View {
             Circle().fill(accent).frame(width: 7, height: 7).padding(.top, 5)
             Text(text).font(.system(size: 12)).foregroundStyle(palette.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            if model.bannerShowsNotificationSettings {
-                Button { model.openNotificationSettingsScreen() } label: {
+            if model.bannerShowsNotificationSettings || model.bannerShowsCalendarSettings {
+                Button {
+                    if model.bannerShowsCalendarSettings { model.openCalendarSettingsScreen() }
+                    else { model.openNotificationSettingsScreen() }
+                } label: {
                     Text("Open Settings")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(accent)

@@ -229,13 +229,14 @@ public enum MCPServer {
     private static let invalidUTF8Response = response(id: "null", error: (-32700, "Parse error: invalid UTF-8"))
 
     public static func run(store: SharedStateStore, keychain: KeychainStore? = nil, client: PublicTimetableClient, bookingClient: MobileBookingClient = MobileBookingClient(),
-                           reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {}, maxLineBytes: Int = 1_048_576) async {
+                           reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {}, maxLineBytes: Int = 1_048_576,
+                           calendarSync: (any BookingCalendarSyncing)? = nil) async {
         let resolvedKeychain = keychain ?? KeychainStore.defaultForStore(store)
         while true {
             let out: String?
             switch readBoundedLine(maxLineBytes: maxLineBytes, nextByte: { let c = getchar(); return c == EOF ? nil : UInt8(truncatingIfNeeded: c) }) {
             case .eof: return
-            case .line(let line): out = await handleLine(line, store: store, keychain: resolvedKeychain, client: client, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged)
+            case .line(let line): out = await handleLine(line, store: store, keychain: resolvedKeychain, client: client, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged, calendarSync: calendarSync)
             case .invalidUTF8: out = invalidUTF8Response
             case .overflow: out = response(id: "null", error: (-32600, "Invalid Request: line exceeded maximum size"))
             }
@@ -243,7 +244,7 @@ public enum MCPServer {
         }
     }
 
-    public static func handleLine(_ rawLine: String, store: SharedStateStore, keychain: KeychainStore? = nil, client: PublicTimetableClient, bookingClient: MobileBookingClient = MobileBookingClient(), reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {}) async -> String? {
+    public static func handleLine(_ rawLine: String, store: SharedStateStore, keychain: KeychainStore? = nil, client: PublicTimetableClient, bookingClient: MobileBookingClient = MobileBookingClient(), reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: @Sendable () -> Void = {}, calendarSync: (any BookingCalendarSyncing)? = nil) async -> String? {
         let resolvedKeychain = keychain ?? KeychainStore.defaultForStore(store)
         // Only RFC 8259 whitespace (space, tab, LF, CR) makes a blank line; the line is parsed untrimmed, so other
         // Unicode whitespace such as U+00A0 is a parse error.
@@ -292,7 +293,7 @@ public enum MCPServer {
             // Unknown tools and invalid arguments are protocol errors; `isError` results are reserved for tools that ran and failed.
             guard let tool = tools.first(where: { $0.name == name }) else { return response(id: id, error: (-32602, "Invalid params: unknown tool '\(name)'")) }
             if let problem = validationError(args, for: tool) { return response(id: id, error: (-32602, "Invalid params: \(problem)")) }
-            return response(id: id, result: await handleToolCall(name: name, args: args, store: store, keychain: resolvedKeychain, client: client, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged))
+            return response(id: id, result: await handleToolCall(name: name, args: args, store: store, keychain: resolvedKeychain, client: client, bookingClient: bookingClient, reminderScheduler: reminderScheduler, onStateChanged: onStateChanged, calendarSync: calendarSync))
         default:
             return response(id: id, error: (-32601, "Method not found: \(method)"))
         }
@@ -326,7 +327,7 @@ public enum MCPServer {
         return tool.required.first { args[$0] == nil }.map { "Missing required argument '\($0)'." }
     }
 
-    private static func handleToolCall(name: String, args: [String: JSONValue], store: SharedStateStore, keychain: KeychainStore, client: PublicTimetableClient, bookingClient: MobileBookingClient, reminderScheduler: (any ReminderScheduler)?, onStateChanged: @Sendable () -> Void) async -> JSONValue {
+    private static func handleToolCall(name: String, args: [String: JSONValue], store: SharedStateStore, keychain: KeychainStore, client: PublicTimetableClient, bookingClient: MobileBookingClient, reminderScheduler: (any ReminderScheduler)?, onStateChanged: @Sendable () -> Void, calendarSync: (any BookingCalendarSyncing)?) async -> JSONValue {
         do {
             switch name {
             case "list_clubs":
@@ -378,7 +379,7 @@ public enum MCPServer {
                 guard let classId = args["class_id"]?.intValue, classId > 0 else { return toolText("class_id must be a positive integer.", isError: true) }
                 return toolText(try await TertiaCLI.performMutation(
                     classId: classId, isCancel: name == "cancel_booking", late: args["late_booking"]?.boolValue ?? false,
-                    store: store, keychain: keychain, client: client, bookingClient: bookingClient, onStateChanged: onStateChanged))
+                    store: store, keychain: keychain, client: client, bookingClient: bookingClient, onStateChanged: onStateChanged, calendarSync: calendarSync))
             }
         } catch {
             return toolText(error.localizedDescription, isError: true)

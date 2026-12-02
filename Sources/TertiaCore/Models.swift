@@ -73,10 +73,26 @@ public struct TertiaPreferences: Codable, Hashable, Sendable {
     public var clubId: Int
     public var clubName, clubShortCode, searchQuery: String
     public var period: SchedulePeriod
+    public var calendarSyncEnabled: Bool
+    public var calendarIdentifier: String?
 
-    public init(clubId: Int = 39, clubName: String = "Canary Wharf", clubShortCode: String = "CANARY", period: SchedulePeriod = .all, searchQuery: String = "") {
+    public init(clubId: Int = 39, clubName: String = "Canary Wharf", clubShortCode: String = "CANARY",
+                period: SchedulePeriod = .all, searchQuery: String = "",
+                calendarSyncEnabled: Bool = true, calendarIdentifier: String? = nil) {
         self.clubId = clubId; self.clubName = clubName; self.clubShortCode = clubShortCode
         self.period = period; self.searchQuery = searchQuery
+        self.calendarSyncEnabled = calendarSyncEnabled; self.calendarIdentifier = calendarIdentifier
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clubId = try c.decode(Int.self, forKey: .clubId)
+        clubName = try c.decode(String.self, forKey: .clubName)
+        clubShortCode = try c.decode(String.self, forKey: .clubShortCode)
+        searchQuery = try c.decode(String.self, forKey: .searchQuery)
+        period = try c.decode(SchedulePeriod.self, forKey: .period)
+        calendarSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .calendarSyncEnabled) ?? true
+        calendarIdentifier = try c.decodeIfPresent(String.self, forKey: .calendarIdentifier)
     }
 
     /// Keeps the selected club inside the signed-in account's timetable clubs (home club first when realigning).

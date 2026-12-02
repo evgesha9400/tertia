@@ -187,8 +187,8 @@ Example prompts you can ask your AI assistant once configured:
 
 ## Privacy, Sync Rules & Security Model
 
-1. **Three-Trigger Private Sync Policy & Offline Reminders:**
-   The timetable itself always loads from the public website (`https://www.thirdspace.london/timetable/`). Local macOS class reminders (`5m` to `48h` before start) are saved in `reminders.json` inside `~/Library/Application Support/TertiaClub`, scheduled locally with `UNUserNotificationCenter`, preserved across sign-in/sign-out, and trigger zero background network requests. When you sign in, private mobile API calls (`https://api.thirdspace-london.app`) happen **only** at three explicit moments:
+1. **Three-Trigger Private Sync Policy, Calendar Sync & Offline Reminders:**
+   The timetable itself always loads from the public website (`https://www.thirdspace.london/timetable/`). Booked classes are synced automatically to your macOS Calendar via `EventKit` (with verified street addresses, coordinates, timetable links, and free-cancel cutoffs) and removed when you cancel. Calendar alerts stay independent from Tertia's local notification bells. Local macOS class reminders (`5m` to `48h` before start) are saved in `reminders.json` inside `~/Library/Application Support/TertiaClub`, scheduled locally with `UNUserNotificationCenter`, preserved across sign-in/sign-out, and trigger zero background network requests. When you sign in, private mobile API calls (`https://api.thirdspace-london.app`) happen **only** at three explicit moments:
    - Once when you sign in,
    - When you click **Refresh** in the menu bar (or run `tertia bookings --refresh`),
    - Immediately after you book or cancel a class.

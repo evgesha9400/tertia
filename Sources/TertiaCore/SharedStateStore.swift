@@ -1638,7 +1638,7 @@ public final class SharedStateStore: @unchecked Sendable {
 
     /// One monotonic deadline, taken before waiting, covers the in-process lock and every lock file in `names` (taken
     /// in order, released in reverse).
-    private func withFileLock<T>(_ names: String..., body: () throws -> T) throws -> T {
+    func withFileLock<T>(_ names: String..., body: () throws -> T) throws -> T {
         let deadline = uptime() + lockTimeout
         try acquireLock(names[0], deadline: deadline)
         defer { lock.unlock() }
@@ -1691,13 +1691,15 @@ public final class SharedStateStore: @unchecked Sendable {
     private func url(_ name: String, in dir: URL? = nil) -> URL { (dir ?? primaryDirectory).appendingPathComponent(name) }
 
     /// `nil` only when the file does not exist; unreadable or malformed files throw.
-    private func readStrict<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
+    func readStrict<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
         let data: Data
         do { data = try Data(contentsOf: url(name)) } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
         return try decoder.decode(type, from: data)
     }
 
-    private func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? { try? readStrict(type, name) }
+    func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? { try? readStrict(type, name) }
+
+    func writePrimaryFile<T: Encodable>(_ value: T, _ name: String) throws { try writeFile(value, name, in: primaryDirectory) }
 
     /// Skips the write when the file already holds exactly these bytes, so no-op repairs touch nothing on disk.
     private func writeFile<T: Encodable>(_ value: T, _ name: String, in dir: URL) throws {

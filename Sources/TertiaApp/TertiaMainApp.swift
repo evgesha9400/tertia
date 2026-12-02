@@ -27,7 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             selfTestDirectory = nil
             model = ScheduleViewModel(
                 reminderScheduler: UserNotificationReminderScheduler.live,
-                onStateChanged: { WidgetCenter.shared.reloadAllTimelines() }
+                onStateChanged: { WidgetCenter.shared.reloadAllTimelines() },
+                calendarSync: EventKitCalendarSync.live
             )
         }
         super.init()
@@ -94,6 +95,10 @@ struct TertiaMainApp: App {
         .menuBarExtraStyle(.window)
         .commands {
             CommandGroup(after: .appInfo) {
+                Button(appDelegate.model.preferences.calendarSyncEnabled ? "Disable Calendar Sync" : "Add Bookings to Calendar") {
+                    appDelegate.model.setCalendarSyncEnabled(!appDelegate.model.preferences.calendarSyncEnabled)
+                }
+                Divider()
                 let status = appDelegate.model.cliInstallStatus
                 let installLabel = status.isInstalled && !status.isCurrent
                     ? "Update 'tertia' in PATH" : "Install 'tertia' in PATH"
@@ -126,7 +131,7 @@ enum TertiaEntrypoint {
             Task { @MainActor in Foundation.exit(await renderIcon(args: Array(rawArgs.dropFirst()))) }
             RunLoop.main.run()
         } else if argv0 == "tertia" || TertiaCLI.shouldHandle(firstArg: rawArgs.first) {
-            Task.detached { Foundation.exit(await TertiaCLI.run(args: rawArgs, reminderScheduler: UserNotificationReminderScheduler.live, onStateChanged: notifyCLIStateChanged)) }
+            Task.detached { Foundation.exit(await TertiaCLI.run(args: rawArgs, reminderScheduler: UserNotificationReminderScheduler.live, onStateChanged: notifyCLIStateChanged, calendarSync: EventKitCalendarSync.live)) }
             dispatchMain()
         } else {
             if rawArgs.contains("--self-test-mainactor") { Darwin.alarm(5) }

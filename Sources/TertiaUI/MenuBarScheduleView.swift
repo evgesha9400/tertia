@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import TertiaCore
@@ -26,6 +27,8 @@ public final class ScheduleViewModel: ObservableObject {
     @Published public var confirmLateCancelId: Int?
     @Published public var bannerMessage: String?
     @Published public var bannerIsError = false
+    @Published public var notificationsDenied = false
+    @Published public var bannerShowsNotificationSettings = false
     /// Fixed clock for previews and tests; `nil` means booking checks use the time of the click.
     public var nowOverride: Date?
 
@@ -38,6 +41,7 @@ public final class ScheduleViewModel: ObservableObject {
     private let store: SharedStateStore
     private let keychain: KeychainStore
     private let reminderScheduler: (any ReminderScheduler)?
+    private let openNotificationSettingsHandler: (@MainActor () -> Void)?
     private let onStateChanged: (@Sendable () -> Void)?
     /// Bumped by every `load`; only the newest load may write `snapshot`, `errorMessage`, or `isLoading`.
     private var loadGeneration: UInt64 = 0
@@ -66,12 +70,14 @@ public final class ScheduleViewModel: ObservableObject {
     public var usesKeychain: Bool { keychain.usesKeychain }
 
     public init(store: SharedStateStore = SharedStateStore(), keychain: KeychainStore? = nil, client: PublicTimetableClient? = nil,
-                bookingClient: MobileBookingClient = MobileBookingClient(), reminderScheduler: (any ReminderScheduler)? = nil, onStateChanged: (@Sendable () -> Void)? = nil) {
+                bookingClient: MobileBookingClient = MobileBookingClient(), reminderScheduler: (any ReminderScheduler)? = nil,
+                onStateChanged: (@Sendable () -> Void)? = nil, openNotificationSettings: (@MainActor () -> Void)? = nil) {
         self.store = store
         self.keychain = keychain ?? KeychainStore.defaultForStore(store)
         self.client = client ?? PublicTimetableClient(store: store)
         self.bookingClient = bookingClient
         self.reminderScheduler = reminderScheduler
+        self.openNotificationSettingsHandler = openNotificationSettings
         self.onStateChanged = onStateChanged
         reloadLocalState(autoLoad: false)
     }
@@ -720,15 +726,29 @@ public final class ScheduleViewModel: ObservableObject {
         let status = await reminderScheduler.sync(reminders: reminders, requestPermission: requestPermission, now: clock)
         switch status {
         case .scheduled:
+            notificationsDenied = false
+            if bannerShowsNotificationSettings {
+                bannerShowsNotificationSettings = false
+                bannerMessage = nil
+            }
             if let r = announceAdded { showBanner("Reminder set: \(r.title) (\(ClassReminder.formatLeadTime(minutes: r.leadMinutes)) before).", isError: false) }
-        case .permissionDenied where requestPermission:
-            showBanner("Reminder saved locally. Enable Notifications for Tertia in System Settings.", isError: true)
-        case .permissionPending where requestPermission:
-            showBanner("Reminder saved locally. Approve Notifications for Tertia to receive alerts.", isError: true)
-        case .unavailable(let reason) where announceAdded != nil:
-            showBanner("Reminder saved locally (\(reason)).", isError: false)
-        default:
-            break
+        case .permissionDenied:
+            notificationsDenied = true
+            if requestPermission {
+                showBanner("Reminder saved locally. Enable Notifications for Tertia in System Settings.", isError: true)
+                bannerShowsNotificationSettings = true
+            }
+        case .permissionPending:
+            notificationsDenied = false
+            if requestPermission {
+                showBanner("Reminder saved locally. Approve Notifications for Tertia to receive alerts.", isError: true)
+                bannerShowsNotificationSettings = true
+            }
+        case .unavailable(let reason):
+            notificationsDenied = false
+            if announceAdded != nil {
+                showBanner("Reminder saved locally (\(reason)).", isError: false)
+            }
         }
     }
 
@@ -820,11 +840,38 @@ public final class ScheduleViewModel: ObservableObject {
             && model.keychain.service.hasPrefix("club.tertia.macos.selftest.") && model.keychain.service != KeychainStore().service
     }
 
-    private func showBanner(_ message: String, isError: Bool) { bannerClearsUnreadableCredential = false; bannerMessage = message; bannerIsError = isError }
+    public static let notificationsPaneURL = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!
+
+    public static func notificationSettingsURL(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> URL {
+        let id = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedId = (id?.isEmpty == false) ? id! : "club.tertia.macos"
+        var comps = URLComponents(url: notificationsPaneURL, resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "id", value: resolvedId)]
+        return comps.url ?? notificationsPaneURL
+    }
+
+    public func openNotificationSettingsScreen() {
+        if let openNotificationSettingsHandler {
+            openNotificationSettingsHandler()
+            return
+        }
+        let primary = Self.notificationSettingsURL()
+        if !NSWorkspace.shared.open(primary) {
+            _ = NSWorkspace.shared.open(Self.notificationsPaneURL)
+        }
+    }
+
+    private func showBanner(_ message: String, isError: Bool) {
+        bannerClearsUnreadableCredential = false
+        bannerShowsNotificationSettings = false
+        bannerMessage = message
+        bannerIsError = isError
+    }
 
     public func dismissBanner() {
         let shouldClear = bannerClearsUnreadableCredential
         bannerClearsUnreadableCredential = false
+        bannerShowsNotificationSettings = false
         bannerMessage = nil
         clearLateConfirm()
         guard shouldClear, !isAccountBusy else { return }
@@ -948,10 +995,15 @@ public struct MenuBarScheduleView: View {
             if !staticPreview { model.syncFromDisk() }
         }
         .onAppear {
-            // Every appearance reloads disk state, then runs one cache-aware public load (zero private API calls).
+            // Every appearance reloads disk state, re-checks notifications, and runs one cache-aware public load.
             guard !staticPreview else { return }
             model.handleAppear()
+            Task { await model.reconcileReminders(requestPermission: false) }
             Task { await model.load(forceRefresh: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !staticPreview else { return }
+            Task { await model.reconcileReminders(requestPermission: false) }
         }
     }
 
@@ -1084,6 +1136,17 @@ public struct MenuBarScheduleView: View {
             Circle().fill(accent).frame(width: 7, height: 7).padding(.top, 5)
             Text(text).font(.system(size: 12)).foregroundStyle(palette.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
+            if model.bannerShowsNotificationSettings {
+                Button { model.openNotificationSettingsScreen() } label: {
+                    Text("Open Settings")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .tertiaSurface(fill: accent.opacity(0.14), border: accent.opacity(0.4), radius: 6)
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+            }
             Button { model.dismissBanner() } label: {
                 Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(palette.faint).padding(.top, 2)
             }

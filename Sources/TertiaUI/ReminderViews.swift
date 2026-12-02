@@ -108,6 +108,23 @@ struct RemindersOverviewPanel: View {
                 Spacer()
                 Text("5m - 48h").font(.system(size: 10.5, design: .monospaced)).foregroundStyle(palette.faint)
             }
+            if model.notificationsDenied {
+                HStack(spacing: 6) {
+                    Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(palette.warningStatus)
+                    Text("Notifications are off.").font(.system(size: 11.5)).foregroundStyle(palette.ink)
+                    Spacer()
+                    Button { model.openNotificationSettingsScreen() } label: {
+                        Text("Open Settings")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.warningStatus)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .tertiaSurface(fill: palette.warningStatus.opacity(0.14), border: palette.warningStatus.opacity(0.4), radius: 6)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .tertiaSurface(fill: palette.warningStatus.opacity(0.08), border: palette.warningStatus.opacity(0.35), radius: 8)
+            }
             if list.isEmpty {
                 Text("Tap the bell on any future class card to schedule a local macOS alert.").font(.system(size: 12)).foregroundStyle(palette.muted)
             } else {

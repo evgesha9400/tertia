@@ -5958,12 +5958,30 @@ func loopbackConnect(_ port: Int) -> Int32 {
         try loginSeed(st, memberA, kc, [])
         vm.syncFromDisk()
         try assertTrue(vm.memberSession == memberA && vm.upcomingReminders(now: nowRef).count == 2, "reminders persist seamlessly after signing in")
+        try assertEqual(ScheduleViewModel.notificationSettingsURL(bundleIdentifier: "club.tertia.macos").absoluteString,
+                        "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=club.tertia.macos",
+                        "deep-link URL targets Tertia's macOS Notification Settings screen")
+        let settingsOpened = Locked(0)
+        let vmDenied = ScheduleViewModel(store: st, keychain: kc, client: mockPublicClient(store: st), bookingClient: mock.client, reminderScheduler: scheduler,
+                                         openNotificationSettings: { settingsOpened.mutate { $0 += 1 } })
+        vmDenied.nowOverride = nowRef
+        vmDenied.selectedDate = todayIso
         scheduler.status.value = .permissionDenied
-        await vm.togglePresetReminder(for: laterSession, leadMinutes: 60, now: nowRef)
-        try assertTrue(vm.bannerIsError && (vm.bannerMessage ?? "").contains("System Settings") && vm.reminders(for: laterSession, now: nowRef).count == 3,
-                       "denied notification permission still keeps local reminder and warns cleanly")
-        await vm.clearReminders(for: laterSession, now: nowRef)
-        try assertTrue(vm.reminders(for: laterSession, now: nowRef).isEmpty && mock.count == 0, "clearing reminders leaves zero private API calls")
+        await vmDenied.togglePresetReminder(for: laterSession, leadMinutes: 60, now: nowRef)
+        try assertTrue(vmDenied.bannerIsError && vmDenied.notificationsDenied && vmDenied.bannerShowsNotificationSettings
+                       && (vmDenied.bannerMessage ?? "").contains("System Settings") && vmDenied.reminders(for: laterSession, now: nowRef).count == 3,
+                       "denied notification permission keeps local reminder, warns cleanly, and exposes Settings button")
+        vmDenied.openNotificationSettingsScreen()
+        try assertEqual(settingsOpened.value, 1, "openNotificationSettingsScreen invokes the System Settings opener")
+        scheduler.status.value = .scheduled
+        let syncCallsBefore = scheduler.calls.value.count
+        await vmDenied.reconcileReminders(requestPermission: false, now: nowRef)
+        let lastSync = scheduler.calls.value.last
+        try assertTrue(!vmDenied.notificationsDenied && !vmDenied.bannerShowsNotificationSettings && vmDenied.bannerMessage == nil
+                       && scheduler.calls.value.count == syncCallsBefore + 1 && lastSync?.count == 3 && lastSync?.requested == false,
+                       "enabling Settings clears denied state and banner, and reschedules all saved reminders automatically")
+        await vmDenied.clearReminders(for: laterSession, now: nowRef)
+        try assertTrue(vmDenied.reminders(for: laterSession, now: nowRef).isEmpty && mock.count == 0, "clearing reminders leaves zero private API calls")
     }
 
     // 5. Signed-out and signed-in CLI (`remind`, `reminders`, `unremind`) + MCP (`set_reminder`, `list_reminders`, `remove_reminder`)

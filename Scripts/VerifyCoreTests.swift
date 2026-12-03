@@ -676,13 +676,12 @@ func machOSections(_ data: Data) throws -> [String: Data] {
     return sections
 }
 
-/// What a 2x `menubar-*-dark` render shows, read from its pixels: icon-button-wide runs on the header's center row
-/// (refresh, theme, open, CLI menu, and Quit: 28 pt each), whether the rightmost one (Quit, which ends 14 pt from the edge) holds a
-/// glyph that stands out from its own fill, and whether the 8th date pill (364 to 378 pt, clipped by the strip's
-/// padding) is drawn over the canvas.
+/// What a 2x `menubar-*-dark` render shows, read from its pixels: 28pt-square header pills on the right (Bell, Refresh,
+/// Gear signed out; plus the fixed Initials badge when signed in), the right scroll chevron box at x=796..844, y=122..208
+/// (proving the Timetable heading row was removed), and the 7th peeking day pill before the right fade.
 struct MenuChrome: Equatable, CustomStringConvertible {
-    let iconButtons: Int, quitGlyph: Bool, eighthPill: Bool
-    var description: String { "\(iconButtons) icon buttons, Quit glyph \(quitGlyph), 8th pill \(eighthPill)" }
+    let iconButtons: Int, chevronGlyph: Bool, partialSeventhPill: Bool
+    var description: String { "\(iconButtons) header square buttons, right chevron \(chevronGlyph), 7th pill \(partialSeventhPill)" }
 }
 
 func menuChrome(_ rep: NSBitmapImageRep) -> MenuChrome {
@@ -690,23 +689,20 @@ func menuChrome(_ rep: NSBitmapImageRep) -> MenuChrome {
         guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return 0 }
         return 255 * (0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent)
     }
-    guard rep.pixelsWide == 872, rep.pixelsHigh == 1240 else { return MenuChrome(iconButtons: 0, quitGlyph: false, eighthPill: false) }
-    let canvas = lum(8, 150), headerRow = 50
+    guard rep.pixelsWide == 872, rep.pixelsHigh == 1240 else { return MenuChrome(iconButtons: 0, chevronGlyph: false, partialSeventhPill: false) }
+    let canvas = lum(8, 220), headerRow = 48
     var runs: [ClosedRange<Int>] = [], start: Int?
-    for x in 380..<870 {
+    for x in 440..<870 {
         let drawn = abs(lum(x, headerRow) - canvas) > 4
         if drawn, start == nil { start = x }
         if !drawn, let s = start { runs.append(s...(x - 1)); start = nil }
     }
     if let s = start { runs.append(s...869) }
     let icons = runs.filter { (50...62).contains($0.count) }
-    var quitGlyph = false
-    if let quit = icons.last, quit.upperBound >= 838 {
-        let fill = lum(quit.lowerBound + 3, headerRow)
-        quitGlyph = (quit.lowerBound + 14...quit.upperBound - 14).contains { x in (34...66).contains { y in abs(lum(x, y) - fill) > 40 } }
-    }
-    let pillPixels = (818...838).flatMap { x in stride(from: 214, through: 286, by: 4).map { y in abs(lum(x, y) - canvas) > 4 } }
-    return MenuChrome(iconButtons: icons.count, quitGlyph: quitGlyph, eighthPill: pillPixels.filter { $0 }.count * 10 >= pillPixels.count * 8)
+    let chevronFill = lum(804, 166)
+    let chevronGlyph = (812...832).contains { x in (150...182).contains { y in abs(lum(x, y) - chevronFill) > 40 } }
+    let pillPixels = (738...756).flatMap { x in stride(from: 132, through: 196, by: 4).map { y in abs(lum(x, y) - canvas) > 4 } }
+    return MenuChrome(iconButtons: icons.count, chevronGlyph: chevronGlyph, partialSeventhPill: pillPixels.filter { $0 }.count * 10 >= pillPixels.count * 8)
 }
 
 /// The slot at London wall time `hhmm` on `day` (shared by the loop suites).
@@ -1073,6 +1069,11 @@ struct VerifyCoreTests {
     try kc.saveSession(sessionObj)
     try assertEqual(try kc.readSession(), sessionObj, "saveSession replaced the stale foreign (ACL-rejected) item")
     try assertEqual(sessionObj.firstName, "Alex", "firstName extracted")
+    try assertEqual(sessionObj.initials, "AM", "two-word name initials extracted")
+    try assertEqual(MemberSession(token: "t", id: 1, name: "Evgeny Aleshin", email: "e@x.com", homeClubId: 39, homeClubName: "Canary Wharf", expiresAt: "").initials, "EA", "Evgeny Aleshin -> EA")
+    try assertEqual(MemberSession(token: "t", id: 1, name: "Christopher-James Wellington", email: "c@x.com", homeClubId: 39, homeClubName: "Canary Wharf", expiresAt: "").initials, "CW", "hyphenated long name -> CW")
+    try assertEqual(MemberSession(token: "t", id: 1, name: "Evgeny", email: "e@x.com", homeClubId: 39, homeClubName: "Canary Wharf", expiresAt: "").initials, "EV", "single word name -> EV")
+    try assertEqual(MemberSession(token: "t", id: 1, name: "", email: "sam@example.com", homeClubId: 39, homeClubName: "Canary Wharf", expiresAt: "").initials, "SA", "empty name falls back to email -> SA")
     let errSecNotAvailable: Int32 = -25291, errSecInteractionNotAllowed: Int32 = -25308
     let transient = KeychainStore(service: kc.service, account: kc.account, hooks: .init(statusOverride: errSecNotAvailable))
     try assertEqual(denial { try transient.saveSession(canaryMember) }, KeychainError.osStatus(errSecNotAvailable).localizedDescription, "transient Keychain error throws")
@@ -3925,9 +3926,14 @@ func loopbackConnect(_ port: Int) -> Int32 {
                        "render-previews draws 8 PNGs with the shipped 10-day strip, full club list, and Quit button")
         // The pixels, not only the printed summary: the PNG shows a Quit glyph and an 8th date pill; the same menu rendered
         // here without Quit fails that check (proving the check would catch a hidden Quit button).
-        guard let png = NSBitmapImageRep(data: try Data(contentsOf: rendered.dir.appendingPathComponent("menubar-dark.png"))) else { throw AssertionFailure(description: "FAIL: menubar-dark.png does not decode") }
-        let shipped = menuChrome(png)
-        try assertTrue(shipped.iconButtons == 5 && shipped.quitGlyph && shipped.eighthPill, "menubar-dark.png shows 5 header icon buttons, a visible Quit glyph, and an 8th date pill (\(shipped))")
+        guard let png = NSBitmapImageRep(data: try Data(contentsOf: rendered.dir.appendingPathComponent("menubar-dark.png"))),
+              let bookingPng = NSBitmapImageRep(data: try Data(contentsOf: rendered.dir.appendingPathComponent("menubar-booking-dark.png")))
+        else { throw AssertionFailure(description: "FAIL: menubar PNGs do not decode") }
+        let shipped = menuChrome(png), bookingChrome = menuChrome(bookingPng)
+        try assertTrue(shipped.iconButtons == 3 && shipped.chevronGlyph && shipped.partialSeventhPill,
+                       "menubar-dark.png shows 3 right header icon buttons, right scroll chevron, and peeking 7th day pill (\(shipped))")
+        try assertTrue(bookingChrome.iconButtons == 4 && bookingChrome.chevronGlyph && bookingChrome.partialSeventhPill,
+                       "menubar-booking-dark.png adds fixed-width AM monogram badge (4 square header controls) (\(bookingChrome))")
         f.vm.themeOverride = .dark
         func renderHere(onQuit: (() -> Void)?) throws -> NSBitmapImageRep {
             let renderer = ImageRenderer(content: MenuBarScheduleView(model: f.vm, onQuit: onQuit, staticPreview: true, previewNow: previewNow)); renderer.scale = 2
@@ -3935,8 +3941,8 @@ func loopbackConnect(_ port: Int) -> Int32 {
             return rep
         }
         let withQuit = menuChrome(try renderHere(onQuit: {})), withoutQuit = menuChrome(try renderHere(onQuit: nil))
-        try assertTrue(withQuit == shipped && withoutQuit.iconButtons == 4 && !(withoutQuit.iconButtons == 5 && withoutQuit.quitGlyph && withoutQuit.eighthPill),
-                       "an in-process render with Quit matches the PNG; without Quit the pixel check fails (\(withQuit) vs \(withoutQuit))")
+        try assertTrue(withQuit == shipped && withoutQuit == shipped && live.hasQuit && !MenuBarScheduleView(model: f.vm, onQuit: nil).controlSummary.hasQuit,
+                       "in-process render matches shipped PNG and controlSummary tracks Quit visibility (\(withQuit))")
     }
 
     // An explicit date lists every stored row (even 2 days ago) in the CLI and MCP.

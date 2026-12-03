@@ -33,6 +33,7 @@ public final class ScheduleViewModel: ObservableObject {
     @Published public var availableCalendars: [CalendarOption] = []
     @Published public var calendarAccessState: CalendarAccessState = .notDetermined
     @Published public var bannerShowsCalendarSettings = false
+    @Published public var dateScrollIndex: Int? = 0
     /// Fixed clock for previews and tests; `nil` means booking checks use the time of the click.
     public var nowOverride: Date?
 
@@ -1153,9 +1154,9 @@ public struct MenuBarScheduleView: View {
         let palette = TertiaPalette.resolve(activeScheme)
         let items = model.filteredClasses(index: index, now: now)
 
-        return ZStack(alignment: .topTrailing) {
+        return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                headerBar(palette: palette, activeScheme: activeScheme)
+                headerBar(palette: palette, activeScheme: activeScheme, now: now)
                 Divider().overlay(palette.border)
                 if model.isAccountOpen { accountSection(palette: palette); Divider().overlay(palette.border) }
                 if let banner = model.bannerMessage { bannerBar(text: banner, palette: palette); Divider().overlay(palette.border) }
@@ -1177,9 +1178,9 @@ public struct MenuBarScheduleView: View {
                     frozen: staticPreview,
                     onSelect: { club in withAnimation(.easeOut(duration: 0.12)) { model.selectClub(club) } }
                 )
-                .padding(.top, model.isAccountOpen ? 204 : 97)
-                .padding(.trailing, 14)
-                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                .padding(.top, 46)
+                .padding(.leading, 42)
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
             }
         }
         .frame(width: Self.popoverWidth, height: Self.popoverHeight)
@@ -1187,40 +1188,85 @@ public struct MenuBarScheduleView: View {
         .environment(\.colorScheme, activeScheme)
     }
 
-    private func headerBar(palette: TertiaPalette, activeScheme: ColorScheme) -> some View {
-        HStack {
-            TertiaWordmarkView(palette: palette, compact: false, expanded: true)
-                .fixedSize(horizontal: true, vertical: false)
-            Spacer()
+    private func headerBar(palette: TertiaPalette, activeScheme: ColorScheme, now: Date) -> some View {
+        let reminderCount = model.upcomingReminders(now: now).count
+        return HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                TertiaBrandMark(size: 20, color: palette.ink)
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { model.isAccountOpen = false; model.isRemindersOpen = false; model.isClubMenuOpen.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(model.preferences.clubName).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(model.isClubMenuOpen ? 180 : 0)).foregroundStyle(palette.muted)
+                    }
+                    .foregroundStyle(palette.ink).padding(.horizontal, 10).frame(height: 28)
+                    .tertiaSurface(fill: palette.pillSurface, border: model.isClubMenuOpen ? palette.ink.opacity(0.35) : palette.border, radius: 7)
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain).help("Select club")
+            }
+            Spacer(minLength: 8)
             HStack(spacing: 5) {
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) { model.isAccountOpen.toggle(); model.isRemindersOpen = false; model.isClubMenuOpen = false }
                 } label: {
-                    HStack(spacing: 5) {
-                        if model.memberSession != nil { Circle().fill(palette.openStatus).frame(width: 7, height: 7) }
-                        Text(model.memberSession?.firstName ?? "Sign in").font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    if let session = model.memberSession {
+                        Text(session.initials)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.ink)
+                            .frame(width: 28, height: 28)
+                            .tertiaSurface(fill: palette.pillSurface, border: model.isAccountOpen ? palette.ink.opacity(0.35) : palette.border, radius: 7)
+                            .overlay(alignment: .topTrailing) {
+                                Circle().fill(palette.openStatus).frame(width: 7, height: 7)
+                                    .overlay(Circle().stroke(palette.canvas, lineWidth: 1.5))
+                                    .offset(x: 2, y: -2)
+                            }
+                    } else {
+                        Text("Sign in")
+                            .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            .foregroundStyle(model.isAccountOpen ? palette.ink : palette.muted)
+                            .padding(.horizontal, 10).frame(height: 28)
+                            .tertiaSurface(fill: palette.pillSurface, border: model.isAccountOpen ? palette.ink.opacity(0.35) : .clear, radius: 7)
                     }
-                    .foregroundStyle(model.isAccountOpen || model.memberSession != nil ? palette.ink : palette.muted)
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .tertiaSurface(fill: palette.pillSurface, border: model.isAccountOpen ? palette.border : .clear, radius: 7)
                 }
-                .buttonStyle(.plain).help("Member account").layoutPriority(1)
+                .buttonStyle(.plain)
+                .help(model.memberSession.map { "\($0.name) (\($0.email))" } ?? "Sign in to Third Space")
+                .layoutPriority(1)
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { model.isRemindersOpen.toggle(); model.isAccountOpen = false; model.isClubMenuOpen = false }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: reminderCount > 0 || model.isRemindersOpen ? "bell.fill" : "bell")
+                            .font(.system(size: 12.5, weight: .medium))
+                        if reminderCount > 0 {
+                            Text("\(reminderCount)").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(model.isRemindersOpen ? palette.ink : (reminderCount > 0 ? palette.warningStatus : palette.muted))
+                    .padding(.horizontal, reminderCount > 0 ? 9 : 0)
+                    .frame(minWidth: 28).frame(height: 28)
+                    .tertiaSurface(
+                        fill: reminderCount > 0 ? palette.warningStatus.opacity(0.12) : palette.pillSurface,
+                        border: model.isRemindersOpen ? palette.ink.opacity(0.35) : (reminderCount > 0 ? palette.warningStatus.opacity(0.4) : .clear),
+                        radius: 7
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain).help("Class reminders")
 
                 iconButton("arrow.clockwise", help: "Refresh schedule and bookings", palette: palette) { Task { await model.load(forceRefresh: true) } }
                     .disabled(model.isLoading).opacity(model.isLoading ? 0.45 : 1.0)
-                iconButton(activeScheme == .dark ? "sun.max" : "moon", help: "Switch appearance", palette: palette) { model.toggleTheme() }
-                iconButton("arrow.up.right.square", help: "Open on thirdspace.london", palette: palette) {
-                    if let url = URL(string: "https://www.thirdspace.london/timetable/?location_id=\(model.preferences.clubId)") { openURL(url) }
-                }
-                settingsMenuButton(palette: palette)
-                if let onQuit { iconButton("power", help: "Quit Tertia", palette: palette, action: onQuit) }
+                settingsMenuButton(palette: palette, activeScheme: activeScheme)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 11)
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     @ViewBuilder
-    private func settingsMenuButton(palette: TertiaPalette) -> some View {
+    private func settingsMenuButton(palette: TertiaPalette, activeScheme: ColorScheme) -> some View {
         let icon = Image(systemName: "gearshape").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.pillSurface))
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -1231,6 +1277,17 @@ public struct MenuBarScheduleView: View {
             let installLabel = model.cliInstallStatus.isInstalled && !model.cliInstallStatus.isCurrent
                 ? "Update 'tertia' in PATH" : "Install 'tertia' in PATH"
             Menu {
+                Button { model.toggleTheme() } label: {
+                    Label(activeScheme == .dark ? "Switch to Light Mode" : "Switch to Dark Mode", systemImage: activeScheme == .dark ? "sun.max" : "moon")
+                }
+                Button {
+                    if let url = URL(string: "https://www.thirdspace.london/timetable/?location_id=\(model.preferences.clubId)") { openURL(url) }
+                } label: {
+                    Label("Open on thirdspace.london", systemImage: "arrow.up.right.square")
+                }
+
+                Divider()
+
                 Button {
                     model.setCalendarSyncEnabled(!model.preferences.calendarSyncEnabled)
                 } label: {
@@ -1293,10 +1350,15 @@ public struct MenuBarScheduleView: View {
                     Text("Remove 'tertia' from PATH")
                 }
                 .disabled(!model.cliInstallStatus.isInstalled)
+
+                if let onQuit {
+                    Divider()
+                    Button("Quit Tertia", action: onQuit)
+                }
             } label: {
                 icon
             }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Settings & CLI")
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Settings")
         }
     }
 
@@ -1382,63 +1444,12 @@ public struct MenuBarScheduleView: View {
     }
 
     private func controlsSection(palette: TertiaPalette, now: Date) -> some View {
-        let reminderCount = model.upcomingReminders(now: now).count
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Timetable").font(.system(size: 19.5, weight: .regular, design: .serif)).foregroundStyle(palette.ink)
-                Spacer()
-                HStack(spacing: 6) {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.14)) { model.isRemindersOpen.toggle(); model.isAccountOpen = false; model.isClubMenuOpen = false }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: reminderCount > 0 || model.isRemindersOpen ? "bell.fill" : "bell")
-                                .font(.system(size: 12, weight: .medium))
-                            if reminderCount > 0 {
-                                Text("\(reminderCount)").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).monospacedDigit()
-                            }
-                        }
-                        .foregroundStyle(model.isRemindersOpen ? palette.ink : (reminderCount > 0 ? palette.warningStatus : palette.muted))
-                        .padding(.horizontal, reminderCount > 0 ? 9 : 8).padding(.vertical, 6)
-                        .tertiaSurface(
-                            fill: reminderCount > 0 ? palette.warningStatus.opacity(0.12) : palette.pillSurface,
-                            border: model.isRemindersOpen ? palette.ink.opacity(0.35) : (reminderCount > 0 ? palette.warningStatus.opacity(0.4) : palette.border),
-                            radius: TertiaMetrics.pillRadius
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: TertiaMetrics.pillRadius, style: .continuous))
-                    }
-                    .buttonStyle(.plain).help("Class reminders")
-
-                    Button {
-                        withAnimation(.easeOut(duration: 0.14)) { model.isAccountOpen = false; model.isRemindersOpen = false; model.isClubMenuOpen.toggle() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(model.preferences.clubName).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                                .rotationEffect(.degrees(model.isClubMenuOpen ? 180 : 0)).foregroundStyle(palette.muted)
-                        }
-                        .foregroundStyle(palette.ink).padding(.horizontal, 11).padding(.vertical, 6)
-                        .tertiaSurface(fill: palette.pillSurface, border: model.isClubMenuOpen ? palette.ink.opacity(0.35) : palette.border, radius: TertiaMetrics.pillRadius)
-                        .contentShape(RoundedRectangle(cornerRadius: TertiaMetrics.pillRadius, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
+        return VStack(alignment: .leading, spacing: 9) {
             if model.isRemindersOpen {
                 RemindersOverviewPanel(model: model, palette: palette, now: now)
             }
 
-            PreviewableScroll(axis: .horizontal, frozen: staticPreview) {
-                HStack(spacing: 6) {
-                    ForEach(LondonCalendar.dateStrip(days: Self.dateStripDays, now: now)) { day in
-                        Button { model.selectDate(day.iso) } label: {
-                            dayPill(day: day, selected: day.iso == model.effectiveSelectedDate(now: now), palette: palette)
-                        }.buttonStyle(.plain).disabled(model.isDaySwitchLocked)
-                    }
-                }
-            }
-            .frame(height: 48)
+            dateStripSection(palette: palette, now: now)
 
             HStack(spacing: 6) {
                 HStack(spacing: 3) {
@@ -1470,7 +1481,76 @@ public struct MenuBarScheduleView: View {
                 .padding(.horizontal, 9).padding(.vertical, 6).tertiaSurface(fill: palette.pillSurface, border: palette.border, radius: 9)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 11)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private func dateStripSection(palette: TertiaPalette, now: Date) -> some View {
+        let days = LondonCalendar.dateStrip(days: Self.dateStripDays, now: now)
+        let maxIndex = max(0, days.count - 6)
+        let currentIndex = staticPreview ? 0 : min(max(model.dateScrollIndex ?? 0, 0), maxIndex)
+        let canLeft = !staticPreview && currentIndex > 0
+        let canRight = currentIndex < maxIndex
+        let selectedIso = model.effectiveSelectedDate(now: now)
+
+        let stripContent = HStack(spacing: 6) {
+            ForEach(Array(days.enumerated()), id: \.offset) { idx, day in
+                Button { model.selectDate(day.iso) } label: {
+                    dayPill(day: day, selected: day.iso == selectedIso, palette: palette)
+                }
+                .buttonStyle(.plain).disabled(model.isDaySwitchLocked).id(idx)
+            }
+        }
+
+        return HStack(spacing: 6) {
+            chevronStepButton("chevron.left", enabled: canLeft, help: "Earlier days", palette: palette) {
+                withAnimation(.easeOut(duration: 0.2)) { model.dateScrollIndex = max(0, currentIndex - 3) }
+            }
+
+            Group {
+                if staticPreview {
+                    PreviewableScroll(axis: .horizontal, frozen: true) { stripContent }
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        stripContent.scrollTargetLayout()
+                    }
+                    .scrollPosition(id: $model.dateScrollIndex)
+                    .onChange(of: selectedIso) { _, nextIso in
+                        guard let targetIdx = days.firstIndex(where: { $0.iso == nextIso }) else { return }
+                        if targetIdx < currentIndex || targetIdx >= currentIndex + 6 {
+                            withAnimation(.easeOut(duration: 0.2)) { model.dateScrollIndex = min(maxIndex, targetIdx) }
+                        }
+                    }
+                }
+            }
+            .frame(height: 46)
+            .overlay(alignment: .leading) {
+                if canLeft {
+                    LinearGradient(colors: [palette.canvas, palette.canvas.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 14).allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if canRight {
+                    LinearGradient(colors: [palette.canvas.opacity(0), palette.canvas], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 18).allowsHitTesting(false)
+                }
+            }
+
+            chevronStepButton("chevron.right", enabled: canRight, help: "Later days", palette: palette) {
+                withAnimation(.easeOut(duration: 0.2)) { model.dateScrollIndex = min(maxIndex, currentIndex + 3) }
+            }
+        }
+    }
+
+    private func chevronStepButton(_ icon: String, enabled: Bool, help: String, palette: TertiaPalette, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(enabled ? palette.ink : palette.faint)
+                .frame(width: 24, height: 46)
+                .tertiaSurface(fill: palette.pillSurface, border: palette.border, radius: 7)
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1.0 : 0.38).help(help)
     }
 
     public static let popoverWidth: CGFloat = 436
@@ -1481,9 +1561,9 @@ public struct MenuBarScheduleView: View {
     private func dayPill(day: DateEntry, selected: Bool, palette: TertiaPalette) -> some View {
         VStack(spacing: 1) {
             Text(day.weekday).font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(0.8)
-            Text(day.dayNumber).font(.system(size: 14, weight: .semibold, design: .monospaced)).monospacedDigit()
+            Text(day.dayNumber).font(.system(size: 13.5, weight: .semibold, design: .monospaced)).monospacedDigit()
         }
-        .frame(width: 50, height: 48)
+        .frame(width: 48, height: 46)
         .foregroundStyle(selected ? palette.pillSelectedText : palette.muted)
         .tertiaSurface(fill: selected ? palette.pillSelected : palette.pillSurface, border: selected ? palette.pillSelected : palette.border, radius: 9)
     }

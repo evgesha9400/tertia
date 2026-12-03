@@ -233,6 +233,19 @@ public struct MemberSession: Codable, Equatable, Sendable {
         return trimmed.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? (email.isEmpty ? "Account" : email)
     }
 
+    public var initials: String {
+        let parts = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split { $0.isWhitespace || $0 == "-" }
+            .filter { !$0.isEmpty }
+        if parts.count >= 2, let first = parts.first?.first, let last = parts.last?.first {
+            return (String(first) + String(last)).uppercased()
+        }
+        let single = parts.first.map(String.init) ?? email.split(separator: "@", maxSplits: 1).first.map(String.init) ?? ""
+        let letters = String(single.filter(\.isLetter))
+        let picked = letters.isEmpty ? single : letters
+        return picked.isEmpty ? "?" : String(picked.prefix(2)).uppercased()
+    }
+
     /// Timetable clubs this member may use: home and membership clubs found in `catalog` (membership-only venues
     /// without a public timetable are dropped, and no match means no clubs).
     public func entitledClubs(from catalog: [Club]) -> [Club] {

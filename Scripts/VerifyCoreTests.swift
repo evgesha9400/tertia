@@ -677,8 +677,8 @@ func machOSections(_ data: Data) throws -> [String: Data] {
 }
 
 /// What a 2x `menubar-*-dark` render shows, read from its pixels: 28pt-square header pills on the right (Bell, Refresh,
-/// Gear signed out; plus the fixed Initials badge when signed in), the right scroll chevron box at x=796..844, y=122..208
-/// (proving the Timetable heading row was removed), and the 7th peeking day pill before the right fade.
+/// Gear signed out; plus the fixed Initials badge when signed in), the borderless right scroll chevron overlay at
+/// x=800..830, y=150..182, and the 7th full day pill (`WED 09`) before the trailing fade.
 struct MenuChrome: Equatable, CustomStringConvertible {
     let iconButtons: Int, chevronGlyph: Bool, partialSeventhPill: Bool
     var description: String { "\(iconButtons) header square buttons, right chevron \(chevronGlyph), 7th pill \(partialSeventhPill)" }
@@ -699,9 +699,8 @@ func menuChrome(_ rep: NSBitmapImageRep) -> MenuChrome {
     }
     if let s = start { runs.append(s...869) }
     let icons = runs.filter { (50...62).contains($0.count) }
-    let chevronFill = lum(804, 166)
-    let chevronGlyph = (812...832).contains { x in (150...182).contains { y in abs(lum(x, y) - chevronFill) > 40 } }
-    let pillPixels = (738...756).flatMap { x in stride(from: 132, through: 196, by: 4).map { y in abs(lum(x, y) - canvas) > 4 } }
+    let chevronGlyph = (800...830).contains { x in (150...182).contains { y in abs(lum(x, y) - canvas) > 50 } }
+    let pillPixels = (720...768).flatMap { x in stride(from: 132, through: 196, by: 4).map { y in abs(lum(x, y) - canvas) > 4 } }
     return MenuChrome(iconButtons: icons.count, chevronGlyph: chevronGlyph, partialSeventhPill: pillPixels.filter { $0 }.count * 10 >= pillPixels.count * 8)
 }
 

@@ -24,6 +24,7 @@ if [ -n "$OWN_BUILD" ]; then python3 -I "$ROOT/Scripts/publish.py" remove-dead "
 # Assemble, sign, and verify a staging bundle next to the destination; only a verified bundle replaces it.
 STAGE_APP="$APP_DIR/.$APP_NAME.stage.$$"
 ICONSET_DIR="$BUILD_OUT/AppIcon.$$.iconset"
+APP_ENT="$BUILD_OUT/app.$$.entitlements"
 WIDGET_ENT="$BUILD_OUT/widget.$$.entitlements"
 WIDGET_APPEX="$STAGE_APP/Contents/PlugIns/TertiaWidget.appex"
 LOGIN_KEYCHAIN="${TERTIA_KEYCHAIN_PATH:-$HOME/Library/Keychains/login.keychain-db}"
@@ -32,7 +33,7 @@ if [ -z "${SIGN_IDENTITY:-}" ]; then
     | /usr/bin/sed -En 's/.*"((Developer ID Application|Apple Development): [^"]*)".*/\1/p' | /usr/bin/head -n 1)"
   SIGN_IDENTITY="${APPLE_IDENTITY:--}"
 fi
-trap 'rm -rf "$STAGE_APP" "$ICONSET_DIR" "$WIDGET_ENT" ${OWN_BUILD:+"$OWN_BUILD"}' EXIT
+trap 'rm -rf "$STAGE_APP" "$ICONSET_DIR" "$APP_ENT" "$WIDGET_ENT" ${OWN_BUILD:+"$OWN_BUILD"}' EXIT
 
 TERTIA_BUILD_DIR="$BUILD_OUT" "$ROOT/Scripts/build.sh"
 
@@ -54,8 +55,19 @@ mkdir -p "$ICONSET_DIR"
 "$BUILD_OUT/TertiaApp" render-icon --out "$ICONSET_DIR"
 iconutil -c icns "$ICONSET_DIR" -o "$STAGE_APP/Contents/Resources/AppIcon.icns"
 
-# Entitlement-free host (signed without an entitlements plist) and sandboxed widget (network only): no App Groups, so ad-hoc and Developer ID builds
-# share one layout and amfid always permits launch.
+# Host carries only the non-restricted Hardened Runtime calendar entitlement (zero App Groups or Keychain Groups), and
+# the widget stays sandboxed (network only), so ad-hoc and Developer ID builds share one layout and amfid permits launch.
+cat > "$APP_ENT" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.personal-information.calendars</key>
+    <true/>
+</dict>
+</plist>
+EOF
+
 cat > "$WIDGET_ENT" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -75,7 +87,7 @@ cmp -s "$BUILD_OUT/TertiaWidget" "$WIDGET_APPEX/Contents/MacOS/TertiaWidget" || 
 
 echo "==> Signing inside-out (identity: $SIGN_IDENTITY)"
 codesign --force --options runtime --entitlements "$WIDGET_ENT" --sign "$SIGN_IDENTITY" "$WIDGET_APPEX"
-codesign --force --options runtime --sign "$SIGN_IDENTITY" "$STAGE_APP"
+codesign --force --options runtime --entitlements "$APP_ENT" --sign "$SIGN_IDENTITY" "$STAGE_APP"
 
 xattr -cr "$STAGE_APP"
 codesign --verify --deep --strict --verbose=2 "$STAGE_APP"

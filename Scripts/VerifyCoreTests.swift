@@ -2334,7 +2334,10 @@ struct VerifyCoreTests {
         let xml = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         return xml.isEmpty ? [:] : (try PropertyListSerialization.propertyList(from: Data(xml.utf8), format: nil) as? [String: Any] ?? ["unparsed": xml])
     }
-    try assertTrue(try entitlements(app).isEmpty, "the host app is signed with no entitlements (no App Groups, no keychain groups)")
+    let hostEntitlements = try entitlements(app)
+    try assertTrue(Set(hostEntitlements.keys) == ["com.apple.security.personal-information.calendars"]
+                   && (hostEntitlements["com.apple.security.personal-information.calendars"] as? Bool) == true,
+                   "the host app carries only the calendars entitlement (no App Groups, no keychain groups)")
     let widgetEntitlements = try entitlements(app.appendingPathComponent("Contents/PlugIns/TertiaWidget.appex"))
     try assertTrue(Set(widgetEntitlements.keys) == ["com.apple.security.app-sandbox", "com.apple.security.network.client"] && widgetEntitlements.values.allSatisfy { ($0 as? Bool) == true },
                    "the widget has exactly app-sandbox and network.client")
@@ -6429,6 +6432,22 @@ private func calendarSyncSuite(_ ctx: TestContext) async throws {
         vm.selectedDate = fDate
         vm.selectCalendar(identifier: "cal-work")
         try assertTrue(vm.calendarAccessState == .authorized && vm.availableCalendars.count == 2, "VM loads calendar access state and calendars")
+        try assertEqual(vm.selectedCalendarLabel, "Gym", "selectedCalendarLabel resolves chosen calendar title")
+        vm.selectCalendar(identifier: nil)
+        try assertEqual(vm.selectedCalendarLabel, "System Default", "selectedCalendarLabel defaults to System Default")
+        vm.selectCalendar(identifier: "cal-work")
+
+        calSync.access.value = .authorized
+        await vm.connectCalendarAccess()
+        try assertTrue(!vm.bannerIsError && vm.bannerMessage == "Calendar connected.", "authorized connectCalendarAccess reports connected banner")
+        calSync.access.value = .notDetermined
+        await vm.connectCalendarAccess()
+        try assertTrue(vm.bannerIsError && vm.bannerShowsCalendarSettings, "notDetermined connectCalendarAccess prompts Calendar settings banner")
+        calSync.access.value = .denied
+        await vm.connectCalendarAccess()
+        try assertTrue(vm.bannerIsError && vm.bannerShowsCalendarSettings, "denied connectCalendarAccess prompts Calendar settings banner")
+        calSync.access.value = .authorized
+        vm.refreshCalendarState()
 
         // Book -> adds to calendar
         mockAPI.bookings.value[memberA.token] = classesJSON([(6101, isoUTC(openStart))])

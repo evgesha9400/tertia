@@ -14,6 +14,8 @@ public final class ScheduleViewModel: ObservableObject {
     @Published public var errorMessage: String?
     @Published public var themeOverride: ColorScheme? = .dark
     @Published public var isClubMenuOpen = false
+    @Published public var isSettingsMenuOpen = false
+    @Published public var isCalendarPickerOpen = false
     @Published public var isAccountOpen = false
     @Published public var isRemindersOpen = false
     @Published public var reminders: [ClassReminder] = []
@@ -665,7 +667,8 @@ public final class ScheduleViewModel: ObservableObject {
     public var isDaySwitchLocked: Bool { isAccountBusy }
 
     public func selectDate(_ dateIso: String) {
-        isClubMenuOpen = false; openReminderClassKey = nil; clearLateConfirm(); selectedDate = dateIso
+        isClubMenuOpen = false; isSettingsMenuOpen = false; isCalendarPickerOpen = false
+        openReminderClassKey = nil; clearLateConfirm(); selectedDate = dateIso
         Task { await load(forceRefresh: false) }
     }
 
@@ -958,17 +961,33 @@ public final class ScheduleViewModel: ObservableObject {
         refreshCalendarState()
     }
 
+    public var selectedCalendarLabel: String {
+        if let id = preferences.calendarIdentifier, let match = availableCalendars.first(where: { $0.id == id }) {
+            return match.title
+        }
+        return "System Default"
+    }
+
     public func selectCalendar(identifier: String?) {
         updatePrefs { $0.calendarIdentifier = identifier }
     }
 
     public func connectCalendarAccess() async {
         guard let calendarSync else { return }
+        NSApp?.activate(ignoringOtherApps: true)
         let state = await calendarSync.requestAccess()
         refreshCalendarState()
-        if state == .denied {
+        switch state {
+        case .authorized:
+            showBanner("Calendar connected.", isError: false)
+        case .denied:
             showBanner("Calendar access is denied. Enable Calendars for Tertia in System Settings.", isError: true)
             bannerShowsCalendarSettings = true
+        case .notDetermined:
+            showBanner("Calendar permission was not granted. Check Calendars in System Settings.", isError: true)
+            bannerShowsCalendarSettings = true
+        case .unavailable:
+            showBanner("Calendar sync requires running inside Tertia.app.", isError: true)
         }
     }
 
@@ -1156,7 +1175,7 @@ public struct MenuBarScheduleView: View {
 
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                headerBar(palette: palette, activeScheme: activeScheme, now: now)
+                headerBar(palette: palette, now: now)
                 Divider().overlay(palette.border)
                 if model.isAccountOpen { accountSection(palette: palette); Divider().overlay(palette.border) }
                 if let banner = model.bannerMessage { bannerBar(text: banner, palette: palette); Divider().overlay(palette.border) }
@@ -1182,19 +1201,43 @@ public struct MenuBarScheduleView: View {
                 .padding(.leading, 42)
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
             }
+
+            if model.isSettingsMenuOpen {
+                Color.black.opacity(0.001).ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.12)) { model.isSettingsMenuOpen = false; model.isCalendarPickerOpen = false } }
+
+                SettingsDropdownPanel(
+                    model: model,
+                    activeScheme: activeScheme,
+                    palette: palette,
+                    frozen: staticPreview,
+                    onOpenWeb: {
+                        if let url = URL(string: "https://www.thirdspace.london/timetable/?location_id=\(model.preferences.clubId)") { openURL(url) }
+                    },
+                    onQuit: onQuit,
+                    onDismiss: { withAnimation(.easeOut(duration: 0.12)) { model.isSettingsMenuOpen = false; model.isCalendarPickerOpen = false } }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, 46)
+                .padding(.trailing, 14)
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+            }
         }
         .frame(width: Self.popoverWidth, height: Self.popoverHeight)
         .tertiaSurface(fill: palette.canvas, border: staticPreview ? palette.border : .clear, radius: staticPreview ? TertiaMetrics.containerRadius : 0)
         .environment(\.colorScheme, activeScheme)
     }
 
-    private func headerBar(palette: TertiaPalette, activeScheme: ColorScheme, now: Date) -> some View {
+    private func headerBar(palette: TertiaPalette, now: Date) -> some View {
         let reminderCount = model.upcomingReminders(now: now).count
         return HStack(spacing: 8) {
             HStack(spacing: 8) {
                 TertiaBrandMark(size: 20, color: palette.ink)
                 Button {
-                    withAnimation(.easeOut(duration: 0.14)) { model.isAccountOpen = false; model.isRemindersOpen = false; model.isClubMenuOpen.toggle() }
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        model.isAccountOpen = false; model.isRemindersOpen = false; model.isSettingsMenuOpen = false; model.isCalendarPickerOpen = false
+                        model.isClubMenuOpen.toggle()
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         Text(model.preferences.clubName).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
@@ -1210,7 +1253,10 @@ public struct MenuBarScheduleView: View {
             Spacer(minLength: 8)
             HStack(spacing: 5) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.14)) { model.isAccountOpen.toggle(); model.isRemindersOpen = false; model.isClubMenuOpen = false }
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        model.isAccountOpen.toggle(); model.isRemindersOpen = false; model.isClubMenuOpen = false
+                        model.isSettingsMenuOpen = false; model.isCalendarPickerOpen = false
+                    }
                 } label: {
                     if let session = model.memberSession {
                         Text(session.initials)
@@ -1236,7 +1282,10 @@ public struct MenuBarScheduleView: View {
                 .layoutPriority(1)
 
                 Button {
-                    withAnimation(.easeOut(duration: 0.14)) { model.isRemindersOpen.toggle(); model.isAccountOpen = false; model.isClubMenuOpen = false }
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        model.isRemindersOpen.toggle(); model.isAccountOpen = false; model.isClubMenuOpen = false
+                        model.isSettingsMenuOpen = false; model.isCalendarPickerOpen = false
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: reminderCount > 0 || model.isRemindersOpen ? "bell.fill" : "bell")
@@ -1259,106 +1308,32 @@ public struct MenuBarScheduleView: View {
 
                 iconButton("arrow.clockwise", help: "Refresh schedule and bookings", palette: palette) { Task { await model.load(forceRefresh: true) } }
                     .disabled(model.isLoading).opacity(model.isLoading ? 0.45 : 1.0)
-                settingsMenuButton(palette: palette, activeScheme: activeScheme)
+                settingsMenuButton(palette: palette)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     @ViewBuilder
-    private func settingsMenuButton(palette: TertiaPalette, activeScheme: ColorScheme) -> some View {
+    private func settingsMenuButton(palette: TertiaPalette) -> some View {
         let icon = Image(systemName: "gearshape").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.pillSurface))
+            .foregroundStyle(model.isSettingsMenuOpen ? palette.ink : palette.muted)
+            .tertiaSurface(fill: palette.pillSurface, border: model.isSettingsMenuOpen ? palette.ink.opacity(0.35) : .clear, radius: 7)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .foregroundStyle(palette.muted)
         if staticPreview {
             icon
         } else {
-            let installLabel = model.cliInstallStatus.isInstalled && !model.cliInstallStatus.isCurrent
-                ? "Update 'tertia' in PATH" : "Install 'tertia' in PATH"
-            Menu {
-                Button { model.toggleTheme() } label: {
-                    Label(activeScheme == .dark ? "Switch to Light Mode" : "Switch to Dark Mode", systemImage: activeScheme == .dark ? "sun.max" : "moon")
-                }
-                Button {
-                    if let url = URL(string: "https://www.thirdspace.london/timetable/?location_id=\(model.preferences.clubId)") { openURL(url) }
-                } label: {
-                    Label("Open on thirdspace.london", systemImage: "arrow.up.right.square")
-                }
-
-                Divider()
-
-                Button {
-                    model.setCalendarSyncEnabled(!model.preferences.calendarSyncEnabled)
-                } label: {
-                    if model.preferences.calendarSyncEnabled {
-                        Label("Add Bookings to Calendar", systemImage: "checkmark")
-                    } else {
-                        Text("Add Bookings to Calendar")
-                    }
-                }
-
-                if model.preferences.calendarSyncEnabled {
-                    if model.calendarAccessState == .authorized {
-                        Menu("Calendar") {
-                            Button {
-                                model.selectCalendar(identifier: nil)
-                            } label: {
-                                if model.preferences.calendarIdentifier == nil {
-                                    Label("System Default", systemImage: "checkmark")
-                                } else {
-                                    Text("System Default")
-                                }
-                            }
-                            if !model.availableCalendars.isEmpty { Divider() }
-                            ForEach(model.availableCalendars) { cal in
-                                Button {
-                                    model.selectCalendar(identifier: cal.id)
-                                } label: {
-                                    let text = "\(cal.title) (\(cal.sourceTitle))"
-                                    if model.preferences.calendarIdentifier == cal.id {
-                                        Label(text, systemImage: "checkmark")
-                                    } else {
-                                        Text(text)
-                                    }
-                                }
-                            }
-                        }
-                    } else if model.calendarAccessState == .notDetermined {
-                        Button("Connect Calendar...") { Task { await model.connectCalendarAccess() } }
-                    } else if model.calendarAccessState == .denied {
-                        Button("Open Calendar Settings...") { model.openCalendarSettingsScreen() }
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    model.installCLI()
-                } label: {
-                    if model.cliInstallStatus.isCurrent {
-                        Label(installLabel, systemImage: "checkmark")
-                    } else {
-                        Text(installLabel)
-                    }
-                }
-                .disabled(model.cliInstallStatus.isCurrent)
-
-                Button(role: .destructive) {
-                    model.uninstallCLI()
-                } label: {
-                    Text("Remove 'tertia' from PATH")
-                }
-                .disabled(!model.cliInstallStatus.isInstalled)
-
-                if let onQuit {
-                    Divider()
-                    Button("Quit Tertia", action: onQuit)
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    let opening = !model.isSettingsMenuOpen
+                    model.isSettingsMenuOpen = opening; model.isCalendarPickerOpen = false
+                    model.isClubMenuOpen = false; model.isAccountOpen = false; model.isRemindersOpen = false
+                    if opening { model.refreshCalendarState(); model.refreshCLIStatus() }
                 }
             } label: {
                 icon
             }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Settings")
+            .buttonStyle(.plain).help("Settings")
         }
     }
 

@@ -33,7 +33,7 @@ public final class ScheduleViewModel: ObservableObject {
     @Published public var availableCalendars: [CalendarOption] = []
     @Published public var calendarAccessState: CalendarAccessState = .notDetermined
     @Published public var bannerShowsCalendarSettings = false
-    @Published public var dateScrollOffset: CGFloat = 0
+    public let dateStripScroll = HorizontalScrollController()
     /// Fixed clock for previews and tests; `nil` means booking checks use the time of the click.
     public var nowOverride: Date?
 
@@ -1084,11 +1084,6 @@ public final class ScheduleViewModel: ObservableObject {
     }
 }
 
-private struct DateStripOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 /// A lock-guarded string shared with the `@Sendable` authorization that runs under `.mutation.lock`.
 private final class DateBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -1490,121 +1485,21 @@ public struct MenuBarScheduleView: View {
     }
 
     private func dateStripSection(palette: TertiaPalette, now: Date) -> some View {
-        let days = LondonCalendar.dateStrip(days: Self.dateStripDays, now: now)
-        let viewportWidth = Self.popoverWidth - 28
-        let strideWidth: CGFloat = 56
-        let contentWidth = CGFloat(days.count) * 50 + CGFloat(max(0, days.count - 1)) * 6
-        let maxOffset = max(0, contentWidth - viewportWidth)
-        let offset = staticPreview ? 0 : min(max(model.dateScrollOffset, 0), maxOffset)
-        let canLeft = !staticPreview && offset > 4
-        let canRight = staticPreview ? days.count > 7 : offset < maxOffset - 4
-        let selectedIso = model.effectiveSelectedDate(now: now)
-
-        func stripContent(trackOffset: Bool) -> some View {
-            HStack(spacing: 6) {
-                ForEach(Array(days.enumerated()), id: \.offset) { idx, day in
-                    Button { model.selectDate(day.iso) } label: {
-                        dayPill(day: day, selected: day.iso == selectedIso, palette: palette)
-                    }
-                    .buttonStyle(.plain).disabled(model.isDaySwitchLocked).id(idx)
-                }
-            }
-            .background {
-                if trackOffset {
-                    GeometryReader { geo in
-                        Color.clear.preference(key: DateStripOffsetKey.self, value: -geo.frame(in: .named("dateStrip")).minX)
-                    }
-                }
-            }
-        }
-
-        return Group {
-            if staticPreview {
-                PreviewableScroll(axis: .horizontal, frozen: true) { stripContent(trackOffset: false) }
-                    .frame(height: 48)
-                    .overlay(alignment: .trailing) {
-                        if canRight {
-                            dateStripEdgeFade(leading: false, palette: palette)
-                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(palette.ink.opacity(0.85))
-                                .frame(width: 26, height: 48)
-                        }
-                    }
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        stripContent(trackOffset: true)
-                    }
-                    .coordinateSpace(name: "dateStrip")
-                    .frame(height: 48)
-                    .onPreferenceChange(DateStripOffsetKey.self) { val in
-                        let clamped = min(max(val, 0), maxOffset)
-                        if abs(clamped - model.dateScrollOffset) > 1 { model.dateScrollOffset = clamped }
-                    }
-                    .onChange(of: selectedIso) { _, nextIso in
-                        guard let targetIdx = days.firstIndex(where: { $0.iso == nextIso }) else { return }
-                        let pillLeft = CGFloat(targetIdx) * strideWidth
-                        if pillLeft < offset || pillLeft + 50 > offset + viewportWidth {
-                            withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(targetIdx, anchor: .center) }
-                        }
-                    }
-                    .overlay(alignment: .leading) {
-                        if canLeft {
-                            dateStripEdgeFade(leading: true, palette: palette)
-                            Button {
-                                let target = max(0, Int(ceil(offset / strideWidth)) - 3)
-                                withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(target, anchor: .leading) }
-                            } label: {
-                                Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(palette.ink.opacity(0.85))
-                                    .frame(width: 26, height: 48).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).help("Earlier days")
-                        }
-                    }
-                    .overlay(alignment: .trailing) {
-                        if canRight {
-                            dateStripEdgeFade(leading: false, palette: palette)
-                            Button {
-                                let rightEdgeIdx = Int(floor((offset + viewportWidth) / strideWidth))
-                                let target = min(days.count - 1, rightEdgeIdx + 2)
-                                withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(target, anchor: .trailing) }
-                            } label: {
-                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(palette.ink.opacity(0.85))
-                                    .frame(width: 26, height: 48).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).help("Later days")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func dateStripEdgeFade(leading: Bool, palette: TertiaPalette) -> some View {
-        let colors = leading
-            ? [palette.canvas.opacity(0.95), palette.canvas.opacity(0.72), palette.canvas.opacity(0)]
-            : [palette.canvas.opacity(0), palette.canvas.opacity(0.72), palette.canvas.opacity(0.95)]
-        return LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
-            .frame(width: 36, height: 48)
-            .allowsHitTesting(false)
+        DateStripView(
+            days: LondonCalendar.dateStrip(days: Self.dateStripDays, now: now),
+            selectedIso: model.effectiveSelectedDate(now: now),
+            isLocked: model.isDaySwitchLocked,
+            staticPreview: staticPreview,
+            palette: palette,
+            scroll: model.dateStripScroll,
+            onSelectDate: { model.selectDate($0) }
+        )
     }
 
     public static let popoverWidth: CGFloat = 436
     public static let popoverHeight: CGFloat = 620
     /// Days in the date strip, shipped menu and README previews alike.
     public static let dateStripDays = 10
-
-    private func dayPill(day: DateEntry, selected: Bool, palette: TertiaPalette) -> some View {
-        VStack(spacing: 1) {
-            Text(day.weekday).font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(0.8)
-            Text(day.dayNumber).font(.system(size: 14, weight: .semibold, design: .monospaced)).monospacedDigit()
-        }
-        .frame(width: 50, height: 48)
-        .foregroundStyle(selected ? palette.pillSelectedText : palette.muted)
-        .tertiaSurface(fill: selected ? palette.pillSelected : palette.pillSurface, border: selected ? palette.pillSelected : palette.border, radius: 9)
-    }
 
     @ViewBuilder
     private func scheduleBody(items: [ClassSession], index: SharedStateStore.EntitledTimetableIndex?, palette: TertiaPalette, now: Date) -> some View {
@@ -1697,6 +1592,94 @@ struct PreviewableScroll<Content: View>: View {
         } else {
             ScrollView(axis, showsIndicators: false) { content }
         }
+    }
+}
+
+private struct DateStripView: View {
+    let days: [DateEntry]
+    let selectedIso: String
+    let isLocked: Bool
+    let staticPreview: Bool
+    let palette: TertiaPalette
+    @ObservedObject var scroll: HorizontalScrollController
+    let onSelectDate: (String) -> Void
+
+    var body: some View {
+        let stripRow = HStack(spacing: 6) {
+            ForEach(days) { day in
+                Button { onSelectDate(day.iso) } label: { dayPill(day: day, selected: day.iso == selectedIso) }
+                    .buttonStyle(.plain).disabled(isLocked)
+            }
+        }
+        Group {
+            if staticPreview {
+                PreviewableScroll(axis: .horizontal, frozen: true) { stripRow }
+                    .frame(height: 48)
+                    .overlay(alignment: .trailing) {
+                        if days.count > 7 {
+                            ZStack(alignment: .trailing) {
+                                edgeFade(leading: false)
+                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(palette.ink.opacity(0.85))
+                                    .frame(width: 30, height: 48)
+                            }
+                        }
+                    }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    stripRow.background(HorizontalScrollBridge(controller: scroll))
+                }
+                .frame(height: 48)
+                .onChange(of: selectedIso) { _, nextIso in
+                    guard let idx = days.firstIndex(where: { $0.iso == nextIso }) else { return }
+                    scroll.scrollToReveal(minX: CGFloat(idx) * 56, width: 50, animated: true)
+                }
+                .overlay(alignment: .leading) {
+                    if scroll.canScrollLeft {
+                        ZStack(alignment: .leading) {
+                            edgeFade(leading: true)
+                            Button { scroll.step(by: -168) } label: {
+                                Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(palette.ink.opacity(0.85))
+                                    .frame(width: 30, height: 48).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help("Earlier days")
+                        }
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if scroll.canScrollRight {
+                        ZStack(alignment: .trailing) {
+                            edgeFade(leading: false)
+                            Button { scroll.step(by: 168) } label: {
+                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(palette.ink.opacity(0.85))
+                                    .frame(width: 30, height: 48).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help("Later days")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func edgeFade(leading: Bool) -> some View {
+        let colors = leading
+            ? [palette.canvas.opacity(0.95), palette.canvas.opacity(0.72), palette.canvas.opacity(0)]
+            : [palette.canvas.opacity(0), palette.canvas.opacity(0.72), palette.canvas.opacity(0.95)]
+        return LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
+            .frame(width: 36, height: 48).allowsHitTesting(false)
+    }
+
+    private func dayPill(day: DateEntry, selected: Bool) -> some View {
+        VStack(spacing: 1) {
+            Text(day.weekday).font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(0.8)
+            Text(day.dayNumber).font(.system(size: 14, weight: .semibold, design: .monospaced)).monospacedDigit()
+        }
+        .frame(width: 50, height: 48)
+        .foregroundStyle(selected ? palette.pillSelectedText : palette.muted)
+        .tertiaSurface(fill: selected ? palette.pillSelected : palette.pillSurface, border: selected ? palette.pillSelected : palette.border, radius: 9)
     }
 }
 

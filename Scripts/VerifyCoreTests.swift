@@ -3942,6 +3942,34 @@ func loopbackConnect(_ port: Int) -> Int32 {
         let withQuit = menuChrome(try renderHere(onQuit: {})), withoutQuit = menuChrome(try renderHere(onQuit: nil))
         try assertTrue(withQuit == shipped && withoutQuit == shipped && live.hasQuit && !MenuBarScheduleView(model: f.vm, onQuit: nil).controlSummary.hasQuit,
                        "in-process render matches shipped PNG and controlSummary tracks Quit visibility (\(withQuit))")
+
+        // Live AppKit NSScrollView check: verify HorizontalScrollController attaches cleanly and updates both chevrons
+        // across start, middle, and right-edge scroll offsets (proving live left/right buttons toggle as the user scrolls).
+        _ = NSApplication.shared
+        let scrollWin = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 436, height: 620), styleMask: [.borderless], backing: .buffered, defer: false)
+        scrollWin.contentView = NSHostingView(rootView: MenuBarScheduleView(model: f.vm, onQuit: {}, staticPreview: false))
+        scrollWin.layoutIfNeeded()
+        scrollWin.displayIfNeeded()
+        let deadline = Date().addingTimeInterval(0.6)
+        while f.vm.dateStripScroll.maxOffset <= 50 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let sc = f.vm.dateStripScroll
+        try assertTrue(sc.maxOffset > 100 && sc.offset < 1 && !sc.canScrollLeft && sc.canScrollRight,
+                       "live date strip attaches with right overflow and zero initial offset (max=\(sc.maxOffset), off=\(sc.offset))")
+        sc.step(by: 168, animated: false)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        try assertTrue(sc.offset > 100 && sc.canScrollLeft && !sc.canScrollRight,
+                       "stepping right reveals left chevron and hides right chevron at end (off=\(sc.offset))")
+        sc.scroll(to: 70, animated: false)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        try assertTrue(abs(sc.offset - 70) < 2 && sc.canScrollLeft && sc.canScrollRight,
+                       "mid-strip offset shows both left and right chevrons simultaneously (off=\(sc.offset))")
+        sc.step(by: -168, animated: false)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        try assertTrue(sc.offset < 2 && !sc.canScrollLeft && sc.canScrollRight,
+                       "stepping left returns to start and hides left chevron (off=\(sc.offset))")
+        scrollWin.orderOut(nil)
     }
 
     // An explicit date lists every stored row (even 2 days ago) in the CLI and MCP.
